@@ -66,7 +66,7 @@ object RemoteProfiles {
 
     /** MGU resource lifecycle changed in schema 12; preserve other profiles' cache contracts. */
     internal fun canOverrideBuiltin(id: String, schema: Int): Boolean =
-        schema >= when (id) {
+        id != HeadUnitProfiles.JIUYIN_M752_ID && schema >= when (id) {
             "bmw_id85" -> 12
             "bmw_id6" -> 11
             "mercedes_mbux" -> 10

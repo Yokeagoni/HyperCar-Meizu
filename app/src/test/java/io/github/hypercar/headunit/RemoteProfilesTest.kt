@@ -259,9 +259,11 @@ class RemoteProfilesTest {
             legacyList.getJSONObject(it).has("minVersionCode")
         })
         val remote = RemoteProfiles.parse(config).associateBy { it.id }
-        assertEquals(HeadUnitProfiles.builtin.map { it.id }.toSet(), remote.keys)
+        val publishedBuiltins = HeadUnitProfiles.builtin.filterNot { it.jiuyinDiagnostics }
+        assertEquals(publishedBuiltins.map { it.id }.toSet(), remote.keys)
+        assertFalse(remote.containsKey(HeadUnitProfiles.JIUYIN_M752_ID))
         assertEquals(10716, remote.getValue(HeadUnitProfiles.MOTORCYCLE_ID).minVersionCode)
-        for (builtin in HeadUnitProfiles.builtin) {
+        for (builtin in publishedBuiltins) {
             // Display copy may differ, transport and lifecycle policies must not drift.
             val actual = remote.getValue(builtin.id)
             assertEquals(builtin.id, builtin.copy(

@@ -54,6 +54,7 @@ class ConnectionDiagnostics(private val clockMillis: () -> Long) {
         val acl: LinkedHashMap<String, AclEdges> = linkedMapOf(),
         var admittedAclWake: AclWake? = null,
         val ctrlReached: MutableMap<Stage, Long> = mutableMapOf(),
+        val jiuyin: JiuyinDiagnosticEvidence = JiuyinDiagnosticEvidence(),
     )
     private data class Transport(
         val engine: Long, val peer: String?, val anchorUptime: Long, val anchorEpoch: Long,
@@ -255,6 +256,13 @@ class ConnectionDiagnostics(private val clockMillis: () -> Long) {
         if (detail.isNotBlank()) a.notes[stage] = clean(detail)
     }
 
+    @Synchronized internal fun jiuyinEvent(line: String) {
+        val event = JiuyinDiagnosticEvidence.parse(line) ?: return
+        val a = history.lastOrNull()?.takeIf { it.id == event.attempt && it.ended == null &&
+            it.profile.substringBefore(' ') == "jiuyin_m752" } ?: return
+        a.jiuyin.record(event)
+    }
+
     @Synchronized fun finish(id: Long, outcome: String, reason: String) {
         val a = history.lastOrNull()?.takeIf { it.id == id && it.ended == null } ?: return
         a.outcome = clean(outcome); a.reason = clean(reason); a.ended = clockMillis()
@@ -269,7 +277,8 @@ class ConnectionDiagnostics(private val clockMillis: () -> Long) {
             "classic_iap2_started=${Stage.IAP2_STARTED in a.reached} iap2_parameters=${Stage.IAP2_PARAMETERS in a.reached} " +
             "receiver_display=unknown receiver_audio=unknown " +
             "last=${a.reached.keys.last()} milestones=[$milestones] notes=[$notes] " +
-            (a.transport?.let { it.summary() + " " } ?: "") + "reason=${a.reason}"
+            (a.transport?.let { it.summary() + " " } ?: "") + "reason=${a.reason}" +
+            if (a.profile.substringBefore(' ') == "jiuyin_m752") " " + a.jiuyin.summary(a.reached.keys.map { it.name }.toSet()) else ""
     }
 
     /** Called for the original broadcast, with the round bound under the same lock as begin/finish. */

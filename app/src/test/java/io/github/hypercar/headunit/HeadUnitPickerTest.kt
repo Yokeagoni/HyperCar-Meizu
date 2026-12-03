@@ -40,7 +40,7 @@ class HeadUnitPickerTest {
         val groups = HeadUnitPicker.groups(HeadUnitProfiles.builtin).associateBy { it.label }
         assertEquals(setOf("bmw_id85", "bmw_id6", "bmw_id9"),
             groups.getValue("宝马 BMW").profiles.map { it.id }.toSet())
-        assertEquals(listOf(HeadUnitProfiles.MOTORCYCLE), groups.getValue("摩托车").profiles)
+        assertEquals(listOf(HeadUnitProfiles.MOTORCYCLE, HeadUnitProfiles.JIUYIN_M752), groups.getValue("摩托车").profiles)
         assertEquals(listOf(HeadUnitProfiles.GENERIC), groups.getValue("通用").profiles)
         assertEquals(listOf(HeadUnitProfiles.WINPLAY), groups.getValue("桌面接收端").profiles)
     }

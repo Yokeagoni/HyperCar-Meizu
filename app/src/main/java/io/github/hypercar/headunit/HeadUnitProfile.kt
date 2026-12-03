@@ -115,7 +115,12 @@ data class HeadUnitProfile(
     /** Current Mercedes media proposals reflect the implemented H.264/UDP sender. */
     val mbuxMediaCompat: Boolean get() = id == "mercedes_mbux"
 
-    val protocolProfileId: String get() = if (id == HeadUnitProfiles.MOTORCYCLE_ID) "bmw_id85" else id
+    val protocolProfileId: String get() = when (id) {
+        HeadUnitProfiles.MOTORCYCLE_ID -> "bmw_id85"
+        HeadUnitProfiles.JIUYIN_M752_ID -> "generic"
+        else -> id
+    }
+    val jiuyinDiagnostics: Boolean get() = id == HeadUnitProfiles.JIUYIN_M752_ID
     val skipBluetoothHandoff: Boolean get() = id == HeadUnitProfiles.MOTORCYCLE_ID
 
     /** Issue #115: isolate the M2PRO audio SETUP rejection without changing screen arbitration. */
@@ -130,6 +135,7 @@ data class HeadUnitProfile(
  */
 object HeadUnitProfiles {
     internal const val MOTORCYCLE_ID = "motorcycle_generic"
+    internal const val JIUYIN_M752_ID = "jiuyin_m752"
     internal const val TOYOTA_WILDLANDER_ID = "toyota_wildlander"
     internal const val TOYOTA_WILDLANDER_PAIRING_HINT =
         "车机首次弹出互联选择时，请在 8 秒内点「Apple CarPlay」。超时后可从车机「更多应用 → 手机互联」重新开启。"
@@ -246,6 +252,20 @@ object HeadUnitProfiles {
         preferMdnsAirplay = true,
         fallbackAirplayPorts = listOf(7000),
         pairingHint = "如果找不到「连接新设备」，请在车机的「移动设备」或「手机互联」菜单里查找。",
+    )
+
+    /** Experimental M752BT profile: preserve the generic protocol and retain normal Bluetooth profiles. */
+    val JIUYIN_M752 = GENERIC.copy(
+        id = JIUYIN_M752_ID,
+        label = "九音 M752（五阶段诊断）",
+        model = "M752BT（蓝牙设备名，硬件型号待确认）",
+        notes = "实验档案：只连接手动指定车机，保留 HFP/A2DP，主动与被动 iAP2 并行。详细记录五阶段证据，未实车验证。",
+        verified = false,
+        dropProfilesBeforeIap2 = false,
+        allowOutboundIap2 = true,
+        listing = HeadUnitListing(category = HeadUnitCategory.MOTORCYCLE, brandId = "jiuyin",
+            brandName = "九音", aliases = listOf("M752BT", "M752", "九音2K")),
+        pairingHint = "先在系统蓝牙配对九音，再在目标车机中明确选择 M752BT 设备；保持车机 CarPlay 页面，测试完成后导出诊断日志。",
     )
 
     /** WinPlay（Windows 上的 AirPlay 接收端，联调/盒子用）。 */
@@ -376,7 +396,7 @@ object HeadUnitProfiles {
 
     /** 内置档案（出厂就有的，断网也一定在）。宝马排第一：它是默认档案。 */
     val builtin: List<HeadUnitProfile> =
-        listOf(BMW_ID85, BMW_ID6, BMW_ID9, GENERIC, MOTORCYCLE, WINPLAY, AUDI_MIB3, VOLKSWAGEN,
+        listOf(BMW_ID85, BMW_ID6, BMW_ID9, GENERIC, MOTORCYCLE, JIUYIN_M752, WINPLAY, AUDI_MIB3, VOLKSWAGEN,
             CITROEN, MERCEDES_MBUX, TOYOTA_WILDLANDER)
 
     /**

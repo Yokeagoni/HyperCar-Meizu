@@ -117,6 +117,10 @@ object HyperCarRepo {
     private val connectionAttemptId get() = wifiLosses.attempt
     private val carWithEntries = CarWithEntryGate { RustCoreBridge.nativeStopCarWith(it) }
 
+    private fun jy(phase: Int, event: String, detail: String = "", attempt: Long = connectionAttemptId) {
+        if (headUnitProfile.jiuyinDiagnostics) log("JY-DIAG attempt=$attempt phase=$phase event=$event ${detail.replace('\n', ' ').replace('\r', ' ')}".trimEnd())
+    }
+
     private fun finishDiagnostic(outcome: String, reason: String) {
         connectionDiagnostics.finish(connectionAttemptId, outcome, reason)
         mediaSummaryWrites.trySend(Unit)
@@ -320,6 +324,18 @@ object HyperCarRepo {
                     }
 
                     override fun onLog(line: String) {
+                        if (iap2Profile?.jiuyinDiagnostics == true && sessionLive.get() && connectionAttemptId == attempt && engineCallbacks.isCurrent(callbackOwner)) {
+                            val observed = when {
+                                line.startsWith("AIRPLAY: ✓ pair-verify 完成") -> "AIRPLAY_PAIR_VERIFY_OK"
+                                line.startsWith("PAIR: ✓ pair-setup 完成") -> "AIRPLAY_PAIR_SETUP_OK"
+                                line.startsWith("AIRPLAY: 会话 SETUP 已接受") -> "AIRPLAY_SESSION_SETUP_OK"
+                                line.startsWith("AIRPLAY: ✓ RECORD 完成") -> "AIRPLAY_RECORD_OK"
+                                line.startsWith("AIRPLAY: 音频 SETUP 失败") -> "AUDIO_SETUP_FAILED"
+                                line.startsWith("RTSP#") && " ERROR CSeq=" in line -> "RTSP_ERROR"
+                                else -> null
+                            }
+                            if (observed != null) jy(5, observed, "engine=$callbackOwner $line", attempt)
+                        }
                         hfpTrace?.nativeLine(line)
                         if (line.startsWith("HFP-NATIVE: ")) return
                         if (toyotaDiagnostics && (line.startsWith("IAP2-LIBRARY: ") ||
@@ -398,6 +414,7 @@ object HyperCarRepo {
                 }))
                 connectionDiagnostics.mark(attempt, ConnectionDiagnostics.Stage.AIRPLAY_START)
                 log("CORE: 准备移交控制 socket（$airplayHost:$airplayPort fd=$fd）")
+                jy(5, "AIRPLAY_SOCKET_HANDOFF", "port=$airplayPort; TCP handoff is not activation", attempt)
                 if (toyotaDiagnostics) mediaLog.offer("TOYOTA-SESSION: attempt=$attempt engine=$callbackOwner " +
                     "network=${sockets.network} airplay_handoff endpoint=$airplayHost:$airplayPort")
                 val started = try {
@@ -1652,7 +1669,10 @@ object HyperCarRepo {
 
     private fun connectionProfile(): RemoteProfiles.Selection? {
         val selection = HeadUnitProfiles.selection()
-        val reason = selection.blockReason ?: return selection
+        val targetRequired = selection.profile?.jiuyinDiagnostics == true && SettingsStore.targetCarMac.isNullOrBlank()
+        val reason = selection.blockReason ?: if (targetRequired) {
+            "九音诊断版：请先在目标车机中明确选择 M752BT 设备"
+        } else return selection
         stopStandbyListening(standbyReady = false)
         log("PROFILE: 阻止新连接：$reason")
         push(link = LinkState.Failed(reason))
@@ -2634,6 +2654,10 @@ object HyperCarRepo {
             "wifi=${dependencies.wifiEnabled} shizuku=${dependencies.shizukuReady}"
         connectionDiagnostics.mark(diagnosticId, ConnectionDiagnostics.Stage.DEPENDENCIES_CHECKED, preflight)
         log("PREFLIGHT: $preflight；${findings.joinToString("；").ifBlank { "依赖检查通过" }}")
+        if (headUnitProfile.jiuyinDiagnostics) {
+            jy(1, "PREFLIGHT", "$preflight explicit_target=${!SettingsStore.targetCarMac.isNullOrBlank()} local_profile=true", diagnosticId)
+            jy(5, "WAITING_PREREQUISITES", "network_bound=${boundNetwork != null}; Wi-Fi/iAP2/AirPlay evidence tracked separately", diagnosticId)
+        }
         var discoveryJob: Job? = null
         val caffSince = SystemClock.uptimeMillis()
         val caffBaseline = roundSessionBaseline
@@ -3029,6 +3053,7 @@ object HyperCarRepo {
                         audiDiscovery.cancelQuery()
                     connectionDiagnostics.mark(diagnosticId, ConnectionDiagnostics.Stage.IAP2_PARAMETERS,
                         "wifiCredentials=${!endpoint.ssid.isNullOrBlank()} endpoint=${endpoint.ipAddresses.isNotEmpty()}")
+                    if (p.jiuyinDiagnostics) jy(5, "ENDPOINT_REPORT", "ssid_present=${!endpoint.ssid.isNullOrBlank()} credential_present=${endpoint.passphrase != null} ip_count=${endpoint.ipAddresses.size} port=${endpoint.airPlayPort} from_invite=${endpoint.fromInvite} proactive=${endpoint.proactive}", diagnosticId)
                     recordLateAirplayEndpoint(context, coordinator, diagnosticId, endpoint)
                 }
                 val accepted = endpoints.offer(
@@ -3164,9 +3189,11 @@ object HyperCarRepo {
                         " devId=${endpoint.deviceIdentifier ?: "-"}" +
                         " srcvers=${endpoint.sourceVersion ?: "-"}",
                 )
+                jy(5, "WIFI_JOIN_BEGIN", "ssid_present=${!endpoint.ssid.isNullOrBlank()} credential_present=${endpoint.passphrase != null} reuse_candidate=${candidate.discoveryNetwork != null}", diagnosticId)
                 val network = candidate.discoveryNetwork ?: joinAndBind(context, endpoint, selectedInvite, endpoints)
                 if (!endpoint.sourceIsCurrent) continue@activation
                 if (network != null) connectionDiagnostics.mark(diagnosticId, ConnectionDiagnostics.Stage.WIFI_BOUND)
+                jy(5, "WIFI_JOIN_RESULT", "bound=${network != null} network=${network?.networkHandle ?: "none"} reason=${if (network == null) wifiJoiner?.lastFailureReason ?: "no_verified_network" else "verified_path"}", diagnosticId)
                 if (network == null) {
                     if (endpoints.shouldRetryJoin(endpoint, checkJoinChannel = preferSuccessfulBmwAp())) {
                         log("CAR-WIFI-RESUME: 入网期间收到现场热点凭据，优先处理凭据")
@@ -3226,6 +3253,7 @@ object HyperCarRepo {
                     }
                     null
                 }
+                jy(5, "MDNS_INITIAL", "found=${mdnsEndpoint != null} endpoint_already_known=$haveEndpoint from_invite=${endpoint.fromInvite} discovered_port=${mdnsEndpoint?.port ?: "none"}", diagnosticId)
                 val apHost = mdnsEndpoint?.host ?: host
                 val candidatePorts = if (mdnsEndpoint != null) {
                     listOf(mdnsEndpoint.port)
@@ -4990,7 +5018,8 @@ object HyperCarRepo {
             now = { SystemClock.elapsedRealtime() },
             open = { target: AirplayTarget ->
                 tries++
-                openControlFd(context, sockets, target.host, target.port,
+                jy(5, "AIRPLAY_TCP_BEGIN", "try=$tries host=${target.host} port=${target.port} network=${sockets.network.networkHandle}", attempt)
+                val fd = openControlFd(context, sockets, target.host, target.port,
                     if (tries == 1) CONTROL_CONNECT_TIMEOUT_MILLIS.toInt() else AIRPLAY_CONNECT_RETRY_TIMEOUT_MILLIS.toInt()) {
                     checkBeforeDial()
                     if (checkDiscoveryRoute != null) {
@@ -5000,6 +5029,8 @@ object HyperCarRepo {
                     if (!target.sourceIsCurrent) throw AirplayEndpointChanged()
                     if (admitDiscoveryDial?.invoke(target) == false) throw AirplayEndpointChanged()
                 }
+                jy(5, "AIRPLAY_TCP_RESULT", "try=$tries port=${target.port} opened=${fd != null}; not AirPlay authentication", attempt)
+                fd
             },
             close = { fd: Int -> runCatching { ParcelFileDescriptor.adoptFd(fd).close() }; Unit },
             invalidate = { target -> invalidateRememberedEndpoint(ssid, target) },
@@ -5030,6 +5061,7 @@ object HyperCarRepo {
                     }) &&
                         io.github.hypercar.headunit.ReceiverCompatibility.matchesAirplayService(profile, identity, endpoint.instance, endpoint.model)
                 }
+                jy(5, "MDNS_REDISCOVERY", "found=${fresh != null} port=${fresh?.port ?: "none"} timeout_ms=$timeout", attempt)
                 if (fresh != null) {
                     log("ENDPOINT: 重新发现 → ${fresh.host}:${fresh.port}（${fresh.instance}）")
                     val addresses = if (invitedHost == null) fresh.addresses else listOf(invitedHost)
@@ -5265,12 +5297,14 @@ object HyperCarRepo {
             if (_snapshots.value.pipeline == next) {
                 next.videoTcpEvidence?.let { connectionDiagnostics.videoSample(connectionAttemptId, engineCallbacks.current(), it) }
                 // Bounded observation only: no retry, ownership claim or success inference.
-                val key = "${next.activationLabel}/${next.wifiIap2}/${next.audioReady}"
+                val key = "${next.activationLabel}/${next.wifiIap2}/${next.audioReady}" +
+                    if (headUnitProfile.jiuyinDiagnostics) "/video=${next.writtenFrames > 0}/audio=${next.audioPackets > 0}/failure=${next.activationFailure != null}" else ""
                 if (activationGeneration != next.generation) {
                     activationGeneration = next.generation; activationKey = ""; activationReports = 0
                 }
                 if (key != activationKey && activationReports < 16) {
                     activationKey = key; activationReports++
+                    if (headUnitProfile.jiuyinDiagnostics) jy(5, "PIPELINE", "generation=${next.generation} control=${next.controlReady} record=${next.recordAccepted} resources=${next.resourcesAccepted} screen_owned=${next.screenOwned} screen_setup=${next.screenSetupAccepted} video_channel=${next.videoChannelReady} source_units=${next.sourceUnits} written_frames=${next.writtenFrames} audio_ready=${next.audioReady} audio_packets=${next.audioPackets} wifi_iap2=${next.wifiIap2} activation_failure=${next.activationFailure ?: "none"}; receiver_display=unknown receiver_audio=unknown")
                     log("ACTIVATION-GAP: attempt=$connectionAttemptId core=${next.generation} " +
                         "stage=${next.activationLabel} wifi_iap2=${next.wifiIap2} " +
                         "audio_setup=${next.audioReady} requestUI=${next.uiRequests}; " +
@@ -5301,6 +5335,8 @@ object HyperCarRepo {
             }
             if (wifiLosses !== losses) return
             if (!sessionLive.get() && state in setOf("activation", "negotiating", "connected", "failed", "ended")) return
+            if (state in setOf("failed", "ended", "error", "connected"))
+                jy(5, "ENGINE_STATE", "state=$state detail=$detail engine=$callbackOwner", losses.attempt)
             val engineNetwork = sockets?.network
             if ((state == "failed" || state == "ended") && sessionSockets === sockets &&
                 engineCallbacks.isCurrent(callbackOwner)) sockets?.noteTransportEnded()
@@ -5362,6 +5398,7 @@ object HyperCarRepo {
                     val stage = runCatching { ConnectionDiagnostics.Stage.valueOf(detail) }.getOrNull() ?: return
                     connectionDiagnostics.mark(connectionAttemptId, stage)
                     log("ACTIVATION: attempt=$connectionAttemptId core=${_snapshots.value.pipeline.generation} stage=$stage")
+                    jy(5, "ACTIVATION", "stage=$stage core=${_snapshots.value.pipeline.generation}")
                     if (stage == ConnectionDiagnostics.Stage.VIDEO_CHANNEL_READY) activation?.videoReady()
                 }
                 "negotiating" -> {
@@ -5490,6 +5527,7 @@ object HyperCarRepo {
                             publishVideoStatus(CarUiCaster.videoEncoding.takeIf { result.isSuccess && CarUiCaster.running },
                                 error is CarUiCaster.EncoderFallbackExhausted)
                             log("CARUI: ${result.getOrElse { "启动失败: ${it.javaClass.simpleName}: ${it.message}" }}")
+                            jy(5, "UI_SOURCE", "running=${CarUiCaster.running} exception=${error?.javaClass?.simpleName ?: "none"}", diagnosticId)
                             if (CarUiCaster.running) {
                                 connectionDiagnostics.mark(diagnosticId, ConnectionDiagnostics.Stage.UI_STARTED)
                                 io.github.hypercar.navigation.AmapLinkProbe.start(ctx)
@@ -5597,6 +5635,7 @@ object HyperCarRepo {
             if (audioPlaying != lastAudioPlaying) {
                 lastAudioPlaying = audioPlaying
                 log("AUDIO: playing=$audioPlaying ducking=$ducking")
+                jy(5, "AUDIO_STATE", "sender_playing=$audioPlaying ducking=$ducking; receiver_audio=unknown")
             }
             // 用 update（CAS）而不是读-改-写：每秒一次，与 log() 的读-改-写并发会吞掉日志行。
             _snapshots.update { s ->
@@ -6090,6 +6129,10 @@ object HyperCarRepo {
                         val counterScope = if (headUnitProfile.id == HeadUnitProfiles.BMW_ID85.id) " accept_counts_scope=listener_generation" else ""
                         log("BT-HEALTH: attempt=$diagnosticId ${coordinator.diagnosticSummary()}$counterScope acl=$acl")
                         log("CTRL-DIAG: attempt=$diagnosticId ${advertiser.diagnosticSummary()}")
+                        if (headUnitProfile.jiuyinDiagnostics) {
+                            jy(1, "LISTENER_HEALTH", "${coordinator.diagnosticSummary()} acl=$acl; counters_scope=listener_generation peer_sdp_eir=unverified", diagnosticId)
+                            jy(5, "WAIT_STATUS", "wifi_bound=${boundNetwork != null} ${advertiser.diagnosticSummary()}", diagnosticId)
+                        }
                         connectionDiagnostics.report().lastOrNull()?.let { log(it) }
                         val seen = lastSeen.get()
                         val waited = (now - waitingSince) / 1000
@@ -6462,6 +6505,7 @@ object HyperCarRepo {
      * 故障就是 0.6s 灌了 300 行；有了限流，环形缓冲能把真正的上下文留下来。
      */
     fun log(line: String) {
+        if (line.startsWith("JY-DIAG ")) connectionDiagnostics.jiuyinEvent(line)
         if (MediaDiagnosticLog.queuesInputLine(line)) {
             mediaLog.offer(line)
         } else {
@@ -6709,6 +6753,7 @@ object HyperCarRepo {
             appendLine("# 设备 ${DeviceInfo.systemSummary()}")
             appendLine("# 说明：以下时间戳为本机时间；保留的落盘日志（含上一份轮转，读取失败时回退当前日志）共 ${logs.size} 行")
             appendLine("# 连接摘要：CONTROL_READY=控制就绪；VIDEO_WRITING=已有视频写出；均不代表车机已进入桌面或实际出声")
+            appendLine("# JY-DIAG: 九音专用五阶段诊断；attempt=0 为待机/无法归属；JY_SUMMARY 只统计当前轮证据，不推断车机实际显示/出声。")
             appendLine("# ACTIVATION-GAP/PIPELINE.activation_gaps 分别核对邀请、iAP2、资源、主屏及媒体；Wi-Fi iAP2 未就绪是独立观察，不强制套用所有接收端")
             report.forEach { appendLine("# $it") }
             previousMedia.forEach { appendLine("# SAVED_MEDIA $it") }

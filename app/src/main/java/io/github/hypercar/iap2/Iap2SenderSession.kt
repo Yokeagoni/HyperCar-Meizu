@@ -175,6 +175,7 @@ class Iap2SenderSession(
     private fun enterPhase(name: String) {
         val now = nanoTime()
         log("PHASE $phaseName -> $name previousElapsed=${(now - phaseStarted) / 1_000_000L}ms")
+        if (profile.jiuyinDiagnostics) log("JY-S4 PHASE next=$name previous=$phaseName previous_elapsed_ms=${(now - phaseStarted) / 1_000_000L}")
         phaseName = name
         phaseStarted = now
     }
@@ -293,6 +294,7 @@ class Iap2SenderSession(
         try {
             return bringUp(restarting = false)
         } catch (error: Exception) {
+            if (profile.jiuyinDiagnostics) log("JY-S4 SESSION_EXCEPTION phase=$phaseName exception=${error.javaClass.simpleName} reason=${error.message}")
             subscriptions.reset()
             throw error
         }
@@ -320,6 +322,7 @@ class Iap2SenderSession(
 
     private fun runBusiness(deadline: Long, restarting: Boolean): CarPlayEndpoint {
         log("iap2 link ready peerMaxControl=${channel.peerMaxControlPayload()}")
+        if (profile.jiuyinDiagnostics) log("JY-S4 LINK_READY control_version=${channel.peerControlVersion} max_control=${channel.peerMaxControlPayload()}")
 
         // xiap2 0xa6814/0x4db24 runs the role callback again after a new SYN/ACK.
         // xiap2 0x4db24 starts MGU control v1 with AA00 on both first pairing and reconnect.
@@ -364,6 +367,9 @@ class Iap2SenderSession(
         logWirelessCarPlayProfile(initialIdentity)
         send(Iap2MessageIds.IDENTIFICATION_ACCEPTED)
         log("iap2 tx=0x1d02 identification-accepted")
+        if (profile.jiuyinDiagnostics) log("JY-S4 IDENTIFICATION_ACCEPTED_LOCAL valid_lists=${initialIdentity.validMessageLists} " +
+            "peer_sends_4301=${initialIdentity.declaresSend(Iap2MessageIds.CARPLAY_START_SESSION)} " +
+            "peer_sends_5703=${initialIdentity.declaresSend(Iap2MessageIds.ACCESSORY_WIFI_CONFIGURATION)}")
 
         val identityText = listOfNotNull(initialIdentity.name, initialIdentity.model, initialIdentity.manufacturer).joinToString(" ").lowercase()
         if (!authFirst) {
@@ -390,6 +396,7 @@ class Iap2SenderSession(
             sendCarPlayAvailability()
             log("iap2 ID9 minimal bootstrap: CarPlay availability enqueued")
         }
+        if (profile.jiuyinDiagnostics) log("JY-S4 AUTH_LOCAL_COMPLETE accessory_auth_path_returned=true; peer_acceptance_and_carplay_activation_not_inferred")
         media.authenticated()
         nowPlaying.authenticated()
         subscriptions.authenticated()
@@ -1295,6 +1302,7 @@ class Iap2SenderSession(
             val challenge = ByteArray(verifier.challengeSize).also(random::nextBytes)
             send(Iap2MessageIds.MFI_REQUEST_CHALLENGE, Iap2Csm.param(0, challenge))
             log("iap2 tx=0xaa02 challenge=${challenge.size}B certificate-chain=verified")
+            if (profile.jiuyinDiagnostics) log("JY-S4 CERT_CHAIN_VERIFIED challenge_bytes=${challenge.size}")
             val history = MfiLengthMemory.load(context, receiverKey)
             val windowMillis = when {
                 challenge.size in history.silent && challenge.size != history.succeeded -> 1_500L
@@ -1320,6 +1328,7 @@ class Iap2SenderSession(
                 rejectMfi(error)
             }
             log("iap2 rx=0xaa03 signature=verified")
+            if (profile.jiuyinDiagnostics) log("JY-S4 ACCESSORY_SIGNATURE_VERIFIED response_bytes=${response.body.size}")
             ensureActive("MFi 响应接收后")
             channel.commitMfi { MfiLengthMemory.recordSuccess(context, receiverKey, challenge.size) }
             if (usesId9MinimalBootstrap() && !certificate.cached) certificate.serial?.let { serial ->
