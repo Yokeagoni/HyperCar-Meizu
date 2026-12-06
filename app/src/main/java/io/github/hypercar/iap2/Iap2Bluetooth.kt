@@ -1406,11 +1406,15 @@ class Iap2Bluetooth internal constructor(
             val deviceName = io.github.hypercar.bluetooth.LocalDeviceName.snapshot()
             val service = if (jiuyin && outboundService != null) outboundService.toString() else if (probeAdmission != null || tag == "BT-C") "…caff" else "…cafe"
             sessionLog("ROLE: iAP2 Device/iPhone，SDP=$service，deviceName=$deviceName，保留无线可用性/传输身份声明")
-            val openedChannel = RfcommLinkChannel(transport, sessionLog)
+            if (experimentalIphone) {
+                jy(4, "PROTOCOL_PROBE_BEGIN", "handshake=$handshakeId uuid=$outboundService timeout_ms=$JIUYIN_LINK_PROBE_TIMEOUT_MS initial_mode=active; normal_iap2_link_only", attempt)
+            }
+            // M752 channel 4 accepted all three 660 dials, but both sides sent zero payload
+            // bytes. Only the explicitly selected iphone experiment initiates the link.
+            val openedChannel = RfcommLinkChannel(transport, sessionLog, initiateNegotiation = experimentalIphone)
             channel = openedChannel
             transport.channel = openedChannel
             if (experimentalIphone) {
-                jy(4, "PROTOCOL_PROBE_BEGIN", "handshake=$handshakeId uuid=$outboundService timeout_ms=$JIUYIN_LINK_PROBE_TIMEOUT_MS; normal_iap2_link_only", attempt)
                 // Existing link engine performs DETECT/SYN validation. Do not create the business
                 // session, publish credentials or begin identification/MFi on an unconfirmed link.
                 val ready = openedChannel.awaitReady(JIUYIN_LINK_PROBE_TIMEOUT_MS)
@@ -1577,6 +1581,7 @@ class Iap2Bluetooth internal constructor(
 private class RfcommLinkChannel(
     private val transport: RfcommTransport<BluetoothSocket>,
     private val log: (String) -> Unit,
+    private val initiateNegotiation: Boolean = false,
 ) : Iap2LinkChannel, Closeable {
     private val socket = transport.socket
     private val engine = Iap2LinkEngine(rfcommHudWriteFeedback = true, rfcommWriteFeedback = true)
@@ -1792,9 +1797,13 @@ private class RfcommLinkChannel(
     private fun runReader() {
         try {
             synchronized(lock) {
-                // 车机连入后先发探测。这里只进入等待，不把探测和同步写出；
-                // 第一次 read 到 FF 55 之后，引擎再回探测，并等车机的 SYN。
-                engine.start(nowMillis(), passive = true)
+                if (terminated || transport.localStopRequested) return
+                // Existing inbound/other-profile sessions still wait for the receiver.
+                // The confirmed M752 iphone service is a client dial: send the existing
+                // engine's Detect + SYN, then use its normal checks and retry timers.
+                if (initiateNegotiation) log("JY-S4 LINK_START mode=active; detect_and_syn")
+                engine.start(nowMillis(), passive = !initiateNegotiation)
+                if (initiateNegotiation && drainOutputLocked() != null) return
             }
             val buffer = ByteArray(4096)
             val input: InputStream = socket.inputStream

@@ -257,9 +257,9 @@ object HeadUnitProfiles {
     /** Experimental M752BT profile: preserve the generic protocol and retain normal Bluetooth profiles. */
     val JIUYIN_M752 = GENERIC.copy(
         id = JIUYIN_M752_ID,
-        label = "九音 M752（双服务实验）",
+        label = "九音 M752（主动握手实验）",
         model = "M752BT（蓝牙设备名，硬件型号待确认）",
-        notes = "实验档案：按九音教程由手机手动连接蓝牙，先静默监听90秒，之后每30秒查询标准 iAP2 与 iphone 候选 UUID；候选每轮最多一次，须先确认 iAP2 链路。保留 HFP/A2DP 与五阶段日志，未实车验证。",
+        notes = "实验档案：按九音教程由手机手动连接蓝牙，先静默监听90秒，之后每30秒查询标准 iAP2 与 iphone 候选 UUID；候选每轮最多一次，主动发送 iAP2 Detect/SYN，须先确认 iAP2 链路。保留 HFP/A2DP 与五阶段日志，未实车验证。",
         verified = false,
         dropProfilesBeforeIap2 = false,
         allowOutboundIap2 = true,

@@ -923,6 +923,10 @@ class Iap2LinkEngine(
                 // 会被判成「过期帧」，只回 ack=0——对端发送窗口被这个假 ACK 毒死。
                 lastReceivedInOrder = sequence
                 completeNegotiationIfPending(nowMillis)
+                // Active classic RFCOMM must ACK the matching SYN|ACK immediately,
+                // rather than wait for a keepalive or the first business message.
+                // The peer may not enter NORMAL until this ACK arrives.
+                if (!reliableTransport && rfcommWriteFeedback) sendAcknowledgement()
             }
         }
         val lastSentBeforeAck = sentSequence
