@@ -951,8 +951,17 @@ private fun TargetCarSection() {
                 dialogVisible = false
             },
             onSaved = { mac, name ->
-                selectCar(mac, name)
-                dialogVisible = false
+                if (!BluetoothAdapter.checkBluetoothAddress(mac.uppercase(java.util.Locale.ROOT))) {
+                    android.widget.Toast.makeText(context, "请输入有效的蓝牙 MAC 地址", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    if (HeadUnitProfiles.selection().profile?.jiuyinDiagnostics == true) {
+                        // Save the target without starting companion discovery/pairing: the user
+                        // can arm local SDP/EIR listeners before the first system Bluetooth bond.
+                        HyperCarRepo.updateTargetCar(mac, name)
+                        android.widget.Toast.makeText(context, "九音目标已保存，无需先配对；请回首页启动监听", android.widget.Toast.LENGTH_LONG).show()
+                    } else selectCar(mac, name)
+                    dialogVisible = false
+                }
             },
         )
     }
@@ -1143,7 +1152,7 @@ private fun TargetCarDialog(
                     color = TextPrimary,
                 )
                 Text(
-                    text = "简化实现：手动输入蓝牙 MAC 与名称（与系统蓝牙设置一致）",
+                    text = "手动输入蓝牙 MAC 与名称（与系统蓝牙设置一致）；九音档案可在系统配对前保存目标。",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),

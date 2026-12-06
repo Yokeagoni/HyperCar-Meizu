@@ -1315,8 +1315,14 @@ object HyperCarRepo {
                 }
                 val cleared = synchronized(targetCarChanges) {
                     if (SettingsStore.targetCarMac.equals(mac, ignoreCase = true)) {
-                        updateTargetCar(null, null)
-                        true
+                        if (HeadUnitProfiles.selection().profile?.jiuyinDiagnostics == true) {
+                            // Preserve the explicit address so the listener can be armed before a fresh bond.
+                            log("JY-PREFLIGHT: 单车配对身份已重置，保留明确目标=$mac；未配对时只监听")
+                            false
+                        } else {
+                            updateTargetCar(null, null)
+                            true
+                        }
                     } else false
                 }
                 if (cleared) "$summary，目标车机已设为未指定"
@@ -1687,7 +1693,7 @@ object HyperCarRepo {
         val selection = HeadUnitProfiles.selection()
         val targetRequired = selection.profile?.jiuyinDiagnostics == true && SettingsStore.targetCarMac.isNullOrBlank()
         val reason = selection.blockReason ?: if (targetRequired) {
-            "九音诊断版：请先在目标车机中明确选择 M752BT 设备"
+            "九音诊断版：请先在设置 → 目标车机 → 手动输入 MAC 保存九音地址（无需先配对）"
         } else return selection
         stopStandbyListening(standbyReady = false)
         log("PROFILE: 阻止新连接：$reason")

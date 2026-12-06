@@ -51,4 +51,41 @@ class JiuyinDiscoveryPolicyTest {
         assertFalse(JiuyinDiscoveryPolicy.mayDial("present", false))
         assertTrue(JiuyinDiscoveryPolicy.mayDial("present", true))
     }
+    @Test fun exactCandidateUuidClassificationDoesNotTreatOtherServicesAsIap2() {
+        val iphone = JiuyinDiscoveryPolicy.IPHONE_UUID
+        val standard = JiuyinDiscoveryPolicy.STANDARD_UUID
+        assertEquals("unknown", JiuyinDiscoveryPolicy.classify(null))
+        assertEquals("absent", JiuyinDiscoveryPolicy.classify(emptySet()))
+        assertEquals("absent", JiuyinDiscoveryPolicy.classify(setOf("4de17a00-52cb-11e6-bdf4-0800200c9a66")))
+        assertEquals("iphone_present", JiuyinDiscoveryPolicy.classify(setOf(iphone.uppercase())))
+        assertEquals("present", JiuyinDiscoveryPolicy.classify(setOf(standard)))
+        assertEquals("both_present", JiuyinDiscoveryPolicy.classify(setOf(iphone, standard)))
+    }
+
+    @Test fun standardFirstThenOneCandidatePerTicketAndTarget() {
+        val p = JiuyinDiscoveryPolicy()
+        p.step(0)
+        assertEquals(JiuyinDiscoveryPolicy.Path.STANDARD, p.choosePath("both_present", true))
+        p.noteDial(JiuyinDiscoveryPolicy.Path.STANDARD)
+        assertEquals(JiuyinDiscoveryPolicy.Path.IPHONE_EXPERIMENT, p.choosePath("both_present", true))
+        p.noteDial(JiuyinDiscoveryPolicy.Path.IPHONE_EXPERIMENT)
+        assertNull(p.choosePath("iphone_present", true))
+        assertEquals(JiuyinDiscoveryPolicy.Path.STANDARD, p.choosePath("both_present", true))
+        assertNull(p.choosePath("both_present", false))
+        p.step(200_000, ticket = 2)
+        assertEquals(JiuyinDiscoveryPolicy.Path.IPHONE_EXPERIMENT, p.choosePath("iphone_present", true))
+        p.noteDial(JiuyinDiscoveryPolicy.Path.IPHONE_EXPERIMENT)
+        p.step(210_000, ticket = 2, peer = "11:22:33:44:55:66")
+        assertEquals(JiuyinDiscoveryPolicy.Path.IPHONE_EXPERIMENT, p.choosePath("iphone_present", true))
+    }
+
+    @Test fun candidateCanBeSelectedOnlyFromPositiveCurrentResult() {
+        val p = JiuyinDiscoveryPolicy()
+        p.step(0)
+        for (result in listOf("absent", "unknown", "timeout", "cancelled", "not-started", "cached")) {
+            assertNull(p.choosePath(result, true))
+        }
+        assertNull(p.choosePath("iphone_present", false))
+        assertEquals(JiuyinDiscoveryPolicy.Path.IPHONE_EXPERIMENT, p.choosePath("iphone_present", true))
+    }
 }

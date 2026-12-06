@@ -330,9 +330,9 @@ private fun FirstConnectSteps(source: String?, pairingHint: String?, jiuyin: Boo
     if (jiuyin) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PairingGuideStep("① 九音进入 CarPlay", "在车机选择手机互联 → Apple CarPlay；打开魅族蓝牙和 Wi-Fi，启动并授权 Shizuku。")
-            PairingGuideStep("② 指定九音并启动监听", "在目标车机选择九音 M752BT；全新配对时可先手动保存目标 MAC（以实机为准）。回首页点启动连接，等待本地监听就绪。关闭上车自动连接做对照测试。")
+            PairingGuideStep("② 指定九音并启动监听", "在设置 → 目标车机 → 手动输入 MAC，先保存实机九音地址（无需先配对）。回首页点启动连接，等待本地监听就绪。关闭上车自动连接做对照测试。")
             PairingGuideStep("③ 手机手动连接蓝牙", "进入手机系统蓝牙设置，主动点击九音设备并确认配对/连接。不要从车机搜索手机，也不要手动切换 Wi-Fi。HyperCar 保留通话和音频连接，先等待车机主动连入。")
-            PairingGuideStep("④ 等待 CarPlay 会话", "监听和配对就绪后至少90秒不主动查询或拨号；新 ACL 连入或通话/媒体蓝牙连接成功会重新留出等待窗口。之后每30秒查询 iAP2 服务，仅在 Android 回调包含目标 UUID 时尝试连接。普通蓝牙连接不等于 CarPlay。")
+            PairingGuideStep("④ 等待 CarPlay 会话", "监听和配对就绪后至少90秒不主动查询或拨号；新 ACL 连入或通话/媒体蓝牙连接成功会重新留出等待窗口。之后每30秒查询标准 iAP2 与 iphone 候选服务；候选每轮最多一次，只有收到有效服务证据才尝试，且须先确认 iAP2 链路。普通蓝牙连接不等于 CarPlay。")
             PairingGuideStep("⑤ 导出证据", "若仍无画面，保持连接约3分钟并导出 JY-DIAG / JY_SUMMARY；同时保存 ADB 和 HCI 日志。若已经出现连接确认，按系统提示处理。")
         }
         return

@@ -35,4 +35,19 @@ class JiuyinDiagnosticEvidenceTest {
         journal.jiuyinEvent("JY-DIAG attempt=$active phase=2 event=SDP_RESULT result=present")
         assertTrue(journal.report().last().contains("S2=NOT_PROBED"))
     }
+    @Test fun candidateSocketDoesNotImplyIap2LinkOrAuthentication() {
+        val journal = ConnectionDiagnostics { 100L }
+        val id = journal.begin("manual", "jiuyin_m752")
+        journal.jiuyinEvent("JY-DIAG attempt=$id phase=2 event=SDP_RESULT result=iphone_present")
+        journal.jiuyinEvent("JY-DIAG attempt=$id phase=3 event=SESSION_ADMITTED outbound_uuid=ec884348")
+        journal.jiuyinEvent("JY-DIAG attempt=$id phase=4 event=PROTOCOL_PROBE_BEGIN")
+        assertTrue(journal.report().single().contains("S4=CANDIDATE_LINK_PROBING"))
+        journal.jiuyinEvent("JY-DIAG attempt=$id phase=4 event=PROTOCOL_UNCONFIRMED")
+        assertTrue(journal.report().single().contains("S4=CANDIDATE_LINK_UNCONFIRMED"))
+        journal.jiuyinEvent("JY-DIAG attempt=$id phase=4 event=PROTOCOL_CONFIRMED")
+        val report = journal.report().single()
+        assertTrue(report.contains("S2=IPHONE_PRESENT"))
+        assertTrue(report.contains("S4=CANDIDATE_LINK_CONFIRMED"))
+        assertFalse(report.contains("LOCAL_AUTH_PATH_COMPLETED"))
+    }
 }

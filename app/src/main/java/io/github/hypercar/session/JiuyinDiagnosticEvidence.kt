@@ -55,7 +55,12 @@ internal class JiuyinDiagnosticEvidence {
             has(4, "AUTH_LOCAL_COMPLETE") -> "LOCAL_AUTH_PATH_COMPLETED"
             has(4, "SESSION_EXCEPTION") -> "EXCEPTION_OBSERVED"
             has(4, "LINK_READY") -> "LINK_READY"
-            has(4, "SESSION_BEGIN") || "IAP2_STARTED" in stages -> "STARTED"
+            has(4, "PROTOCOL_CONFIRMED") -> "CANDIDATE_LINK_CONFIRMED"
+            has(4, "SESSION_BEGIN") -> "STARTED"
+            has(4, "PROTOCOL_UNCONFIRMED") -> "CANDIDATE_LINK_UNCONFIRMED"
+            has(4, "PROTOCOL_CANCELLED") -> "CANDIDATE_LINK_CANCELLED"
+            has(4, "PROTOCOL_PROBE_BEGIN") -> "CANDIDATE_LINK_PROBING"
+            "IAP2_STARTED" in stages -> "STARTED"
             else -> "NOT_REACHED"
         }
         val s5 = "credentials_or_endpoint=${"IAP2_PARAMETERS" in stages},wifi_bound=${"WIFI_BOUND" in stages}," +
