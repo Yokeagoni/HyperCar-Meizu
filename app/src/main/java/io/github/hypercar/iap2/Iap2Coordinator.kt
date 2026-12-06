@@ -219,6 +219,14 @@ class Iap2Coordinator(
 
     fun diagnosticSummary(): String = bluetooth?.diagnosticSummary() ?: "transport=not-created"
 
+    internal fun noteJiuyinAcl(peer: String, connected: Boolean, observedAt: Long) {
+        bluetooth?.noteJiuyinAcl(peer, connected, observedAt)
+    }
+
+    internal fun noteJiuyinProfile(peer: String, kind: String, state: Int, observedAt: Long) {
+        bluetooth?.noteJiuyinProfile(peer, kind, state, observedAt)
+    }
+
     internal fun pollBmwProbe(probe: BmwCaffProbe, device: android.bluetooth.BluetoothDevice,
                              since: Long, ctrlReady: Boolean, targetAclOnline: (() -> Boolean?)?,
                              valid: () -> Boolean) {

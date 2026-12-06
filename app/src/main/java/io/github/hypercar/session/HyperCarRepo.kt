@@ -507,6 +507,8 @@ object HyperCarRepo {
 
     internal fun recordLiveCarAcl(address: String, connected: Boolean, observedAt: Long) {
         if (observingBluetoothState) connectionDiagnostics.recordLiveAcl(address, connected, observedAt)
+        // This path precedes AutoStart's early return for auto-connect disabled.
+        if (sessionLive.get()) iap2?.noteJiuyinAcl(address, connected, observedAt)
     }
 
     private fun observeBluetoothState(context: Context) {
@@ -519,11 +521,25 @@ object HyperCarRepo {
                     cachedHotspotAcl.disconnected()
                     activeEndpointInbox.get()?.second?.signalStateChanged()
                 }
+                // Observe only; never connect/disconnect these profiles from the diagnostic receiver.
+                val kind = when (intent.action) {
+                    android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> "HFP"
+                    android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> "A2DP"
+                    else -> null
+                }
+                if (kind != null && sessionLive.get()) {
+                    val peer = runCatching { intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)?.address }.getOrNull()
+                    val state = intent.getIntExtra(android.bluetooth.BluetoothProfile.EXTRA_STATE, -1)
+                    if (peer != null && state in 0..3) iap2?.noteJiuyinProfile(peer, kind, state, SystemClock.elapsedRealtime())
+                }
             }
         }
         observingBluetoothState = runCatching {
-            ContextCompat.registerReceiver(context, receiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
-                ContextCompat.RECEIVER_EXPORTED)
+            val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply {
+                addAction(android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+                addAction(android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            }
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         }.isSuccess
     }
 
@@ -2717,7 +2733,8 @@ object HyperCarRepo {
             })
 
             // ---- iAP2 协商（蓝牙侧）----
-            push(link = LinkState.Negotiating("等待车机蓝牙 iAP2 协商"))
+            push(link = LinkState.Negotiating(if (headUnitProfile.jiuyinDiagnostics)
+                "请在手机蓝牙设置连接九音，等待 CarPlay/iAP2" else "等待车机蓝牙 iAP2 协商"))
             // 档案自述：现场日志第一眼就能看出「用的是哪份车机档案、几个关键开关是什么」，
             // 省得再靠日志反推（2026-10-25 图标回归就是被档案里三个布尔左右的）。
             val p = headUnitProfile

@@ -38,6 +38,8 @@ internal class JiuyinDiagnosticEvidence {
             has(2, "TARGET_NOT_BONDED") -> "TARGET_NOT_BONDED"
             has(2, "CACHED_PROBE") -> "CACHED_EVIDENCE_ONLY"
             has(2, "SDP_QUERY") -> "QUERY_PENDING"
+            detail(1, "DISCOVERY_POLICY").contains("state=wait_bond") -> "WAITING_FOR_BOND"
+            detail(1, "DISCOVERY_POLICY").contains("state=passive_window") -> "PASSIVE_WINDOW"
             else -> "NOT_PROBED"
         }
         val s3 = when {
@@ -46,6 +48,7 @@ internal class JiuyinDiagnosticEvidence {
             detail(3, "INBOUND_SOCKET").contains("target_match=true") -> "INBOUND_SOCKET_OBSERVED"
             has(3, "CONNECT_FAILED") || has(3, "CREATE_FAILED") -> "SOCKET_FAILURE_OBSERVED"
             has(3, "CONNECT_START") -> "CONNECT_ATTEMPTED"
+            has(3, "OUTBOUND_DEFERRED") -> "OUTBOUND_DEFERRED"
             else -> "NOT_OBSERVED"
         }
         val s4 = when {
