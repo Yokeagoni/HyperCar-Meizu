@@ -2907,6 +2907,10 @@ object HyperCarRepo {
                     if (!manual && p.protocolProfileId != "bmw_id85") return null
                     val target = SettingsStore.targetCarMac
                     val allowed = sessionLive.get() && connectionAttemptId == discoveryAttempt && !userDisconnectRequested
+                    // Jiuyin: the peer may discover the phone before bonding. Wait until BOTH
+                    // local services are registered, not until Android reports a bonded device.
+                    if (p.jiuyinDiagnostics) return io.github.hypercar.bluetooth.JiuyinDiscoveryPreparation.key(
+                        manual, target, coordinator.jiuyinDiscoveryReady, allowed)
                     val listening = coordinator.isListening
                     if (!allowed || !listening || (!manual && target.isNullOrBlank() && boundNetwork != null)) return null
                     return runCatching {

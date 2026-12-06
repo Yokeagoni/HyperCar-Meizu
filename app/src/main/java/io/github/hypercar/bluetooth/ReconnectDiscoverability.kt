@@ -452,6 +452,7 @@ internal object ReconnectDiscoverability {
                                         val result = SpikeShell.startBluetoothDiscoverable(owner, token, DISCOVERABLE_WINDOW_SECONDS)
                                         val source = when {
                                             preparation?.startsWith(AUTO_BMW_KEY_PREFIX) == true -> "ID8.5 匹配唯一已配对历史宝马/蓝牙监听"
+                                            preparation?.startsWith("bt:jiuyin:") == true -> "九音显式目标/主监听与PHONE标记（允许未配对）"
                                             preparation != null -> "已配对目标/蓝牙监听"
                                             else -> "已配对车机 Wi-Fi/广播/监听"
                                         }
