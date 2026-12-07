@@ -6,15 +6,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CarLifeSourcePolicyTest {
-    @Test fun systemCarLifeCanEnrichHudTripsForBmwMguId9AndWinPlay() {
-        val systemCarLifeProfiles = setOf(HeadUnitProfiles.BMW_ID85, HeadUnitProfiles.BMW_ID9, HeadUnitProfiles.WINPLAY)
-        for (profile in listOf(HeadUnitProfiles.BMW_ID9, HeadUnitProfiles.WINPLAY, HeadUnitProfiles.BMW_ID85,
-            HeadUnitProfiles.BMW_ID6, HeadUnitProfiles.GENERIC)) {
-            assertTrue(CarLifeSourcePolicy.allowsLinkTrip("carwith", profile.protocolProfileId))
-            assertEquals(profile.id, profile in systemCarLifeProfiles,
-                CarLifeSourcePolicy.allowsLinkTrip("system_carlife", profile.protocolProfileId))
-            assertFalse(CarLifeSourcePolicy.allowsLinkTrip("car_ui", profile.protocolProfileId))
-        }
+    @Test fun onlyXiaomiCarWithCanOfferItsPrivateInstrumentMap() {
+        assertTrue(CarLifeSourcePolicy.allowsInstrumentMap("carwith", CarWithSourceProvider.Xiaomi))
+        assertFalse(CarLifeSourcePolicy.allowsInstrumentMap("carwith", CarWithSourceProvider.Oppo))
+        assertFalse(CarLifeSourcePolicy.allowsInstrumentMap("carwith", null))
+        assertFalse(CarLifeSourcePolicy.allowsInstrumentMap("system_carlife", CarWithSourceProvider.Xiaomi))
+        assertFalse(CarLifeSourcePolicy.allowsInstrumentMap("car_ui", CarWithSourceProvider.Xiaomi))
+        assertTrue(CarLifeSourcePolicy.allowsLinkTrip("carwith"))
+    }
+
+    @Test fun profileFallbackKeepsItsOriginalCarLifeIdentityWhenTheDisplayLanguageChanges() {
+        val mac = "AA:BB:CC:DD:EE:FF"
+        val row = "$mac|丰田 Toyota|toyota_wildlander|7"
+        assertEquals("丰田 Toyota", CarLifeSourcePolicy.huIdentity(mac, null, null, setOf(row))?.name)
+    }
+
+    @Test fun systemCarLifeCanSupplyTripsForAnyReceiverThatNegotiatesHud() {
+        assertTrue(CarLifeSourcePolicy.allowsLinkTrip("carwith"))
+        assertTrue(CarLifeSourcePolicy.allowsLinkTrip("system_carlife"))
+        assertFalse(CarLifeSourcePolicy.allowsLinkTrip("car_ui"))
+        assertFalse(CarLifeSourcePolicy.allowsLinkTrip("unknown"))
     }
     @Test fun id85CanHoldItsReceiversSocketWhileThePhoneSourceStarts() {
         val peer = "20:30:40:50:60:70"
@@ -38,12 +49,11 @@ class CarLifeSourcePolicyTest {
         assertFalse(CarLifeSourcePolicy.allowsCallAudio("car_ui", true))
     }
 
-    @Test fun bmwCallAudioOptInOnlyEnablesId85SelfRenderedProjection() {
-        assertTrue(CarLifeSourcePolicy.allowsBmwSelfCallAudio("car_ui", HeadUnitProfiles.BMW_ID85, true))
-        assertFalse(CarLifeSourcePolicy.allowsBmwSelfCallAudio("car_ui", HeadUnitProfiles.BMW_ID85, false))
-        assertFalse(CarLifeSourcePolicy.allowsBmwSelfCallAudio("car_ui", HeadUnitProfiles.BMW_ID9, true))
-        assertFalse(CarLifeSourcePolicy.allowsBmwSelfCallAudio("car_ui", HeadUnitProfiles.MOTORCYCLE, true))
-        assertFalse(CarLifeSourcePolicy.allowsBmwSelfCallAudio("system_carlife", HeadUnitProfiles.BMW_ID85, true))
+    @Test fun selfRenderedCallAudioOptInWorksForEveryProfile() {
+        assertTrue(CarLifeSourcePolicy.allowsSelfCallAudio("car_ui", true))
+        assertFalse(CarLifeSourcePolicy.allowsSelfCallAudio("car_ui", false))
+        assertFalse(CarLifeSourcePolicy.allowsSelfCallAudio("carwith", true))
+        assertFalse(CarLifeSourcePolicy.allowsSelfCallAudio("system_carlife", true))
     }
 
     private val first="10:11:12:13:14:15"
@@ -59,6 +69,16 @@ class CarLifeSourcePolicyTest {
         assertFalse(CarLifeSourcePolicy.shouldReopen("system_carlife",false))
         assertTrue(CarLifeSourcePolicy.shouldReopen("system_carlife",true))
         assertFalse(CarLifeSourcePolicy.shouldReopen("car_ui",true))
+    }
+
+    @Test fun missingFirstFrameRecoveryIsLimitedToGenericXiaomiCarWith() {
+        val generic = HeadUnitProfiles.GENERIC
+        val xiaomi = CarWithSourceProvider.Xiaomi
+        assertTrue(CarLifeSourcePolicy.recoverMissingFirstFrame("carwith", generic, xiaomi))
+        assertFalse(CarLifeSourcePolicy.recoverMissingFirstFrame("carwith", HeadUnitProfiles.HONDA_HFT1, xiaomi))
+        assertFalse(CarLifeSourcePolicy.recoverMissingFirstFrame("carwith", HeadUnitProfiles.BMW_ID85, xiaomi))
+        assertFalse(CarLifeSourcePolicy.recoverMissingFirstFrame("carwith", generic, CarWithSourceProvider.Oppo))
+        assertFalse(CarLifeSourcePolicy.recoverMissingFirstFrame("system_carlife", generic, xiaomi))
     }
     @Test fun systemPrewarmUsesTheReceiverCacheThenTheManualCanvas() {
         val manual = 2880 to 900

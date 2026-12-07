@@ -841,9 +841,13 @@ class Iap2Bluetooth internal constructor(
                               targetAclOnline: (() -> Boolean?)?, valid: () -> Boolean) {
         val ticket = sessions.ticket() ?: return
         val id6 = profileId == HeadUnitProfiles.BMW_ID6.id
+        val compatibilityTarget = profile.compatibilityCaffTarget
+        val compatibility = compatibilityTarget != null
+        fun targetCurrent() = !compatibility || (compatibilityTarget.equals(device.address, true) &&
+            compatibilityTarget.equals(targetProvider(), true))
         fun eligible() = running && isListening && sessions.allowsOutbound(ticket) && valid() &&
             !probe.finished && !isSessionActive && lastInboundAdmission < since &&
-            (!id6 || rfcommAccepting) &&
+            (!(id6 || compatibility) || rfcommAccepting) && targetCurrent() &&
             device.bondState == BluetoothDevice.BOND_BONDED
         fun mayContinue() = eligible() && targetAclOnline?.invoke() != false
         if (!eligible()) return
@@ -855,17 +859,19 @@ class Iap2Bluetooth internal constructor(
             if (bmwProbe !== probe) {
                 cancelBmwProbe("new attempt")
                 bmwProbe = probe
-                if (!id6) {
+                if (compatibility) {
+                    logAdmission("BT-CAFF#${probe.attempt}: 兼容模式等待车机拨入 ${probe.inboundGraceMs}ms，随后只查询本轮目标的 SDP")
+                } else if (!id6) {
                     logAdmission("BT-CAFF#${probe.attempt}: stage=first_profile_sample peer=${device.address} " +
                         "classic_profiles=$profiles ctrl_ready=$ctrlReady " +
                         "dial_gate=${if (profiles.isEmpty()) "waiting_for_classic_profile" else "inbound_grace"}")
                 }
             }
-            val online = targetAclOnline?.invoke() ?: profiles.isNotEmpty()
+            val online = compatibility || (targetAclOnline?.invoke() ?: profiles.isNotEmpty())
             when (probe.poll(device.address.takeIf { online }, SystemClock.uptimeMillis(), ctrlReady)) {
                 BmwCaffProbe.Decision.WAIT -> return
                 BmwCaffProbe.Decision.ENTER_CTRL_GRACE -> {
-                    logAdmission("BT-CAFF#${probe.attempt}: 本车 Wi-Fi ctrl 已注册并监听；优先等 …cafe/ctrl，ctrl 连续就绪 ${BmwCaffProbe.CTRL_GRACE_MS}ms 或经典配置文件连续在线达到此时长后才兜底，上线至少等 ${BmwCaffProbe.NORMAL_GRACE_MS}ms（尚未收到邀请）")
+                    logAdmission("BT-CAFF#${probe.attempt}: 本车 Wi-Fi ctrl 已注册并监听；优先等 …cafe/ctrl，ctrl 连续就绪 ${BmwCaffProbe.CTRL_GRACE_MS}ms 或经典配置文件连续在线达到此时长后才兜底，上线至少等 ${probe.inboundGraceMs}ms（尚未收到邀请）")
                     return
                 }
                 BmwCaffProbe.Decision.DIAL -> Unit
@@ -875,13 +881,13 @@ class Iap2Bluetooth internal constructor(
         // ID6 needs a live SDP result. The existing ID8.5 path can consult the UUID cache
         // and still uses a secure socket which resolves the service on the target.
         val sdpStarted = SystemClock.elapsedRealtime()
-        val cacheHit = !id6 && device.uuids?.any { it.uuid == ACCESSORY_IAP2_UUID } == true
+        val cacheHit = !id6 && !compatibility && device.uuids?.any { it.uuid == ACCESSORY_IAP2_UUID } == true
         val service = if (cacheHit) "present" else freshIap2Service(device, ::mayContinue, tag)
         logAdmission("$tag: SDP result=$service source=${if (cacheHit) "uuid-cache" else "uuid-fetch"} " +
             "elapsed_ms=${SystemClock.elapsedRealtime() - sdpStarted} profiles=$profiles")
         if (!probe.recordSdp(service == "present")) return
-        val stillOnline = targetAclOnline?.invoke()
-            ?: BtProfiles.connectedNames(appContext, device.address, classicOnly = true).isNotEmpty()
+        val stillOnline = compatibility || (targetAclOnline?.invoke()
+            ?: BtProfiles.connectedNames(appContext, device.address, classicOnly = true).isNotEmpty())
         if (!mayContinue() || !stillOnline) {
             logAdmission("$tag: RFCOMM skipped; attempt superseded or target Bluetooth offline")
             probe.cancel()
@@ -1459,7 +1465,9 @@ class Iap2Bluetooth internal constructor(
             // M752 channel 4 accepted all three 660 dials, but both sides sent zero payload
             // bytes. Only the explicitly selected iphone experiment initiates the link.
             if (jiuyin) jy(4, "LINK_START", "handshake=$handshakeId mode=${if (experimentalIphone) "active" else "passive"} expected_peer_link_version=1 expected_control_version=2", attempt)
-            val openedChannel = RfcommLinkChannel(transport, sessionLog, initiateNegotiation = experimentalIphone)
+            val openedChannel = RfcommLinkChannel(
+                transport, sessionLog, initiateNegotiation = experimentalIphone, lincolnBootstrap = profile.id == HeadUnitProfiles.LINCOLN_ID,
+            )
             channel = openedChannel
             transport.channel = openedChannel
             if (experimentalIphone) {
@@ -1497,7 +1505,11 @@ class Iap2Bluetooth internal constructor(
                     channel = openedChannel,
                     log = sessionLog,
                     bluetoothMac = phoneIdentity.address,
-                nowPlayingProvider = Iap2NowPlayingSource::snapshot,
+                    nowPlayingProvider = Iap2NowPlayingSource::metadataSnapshot,
+                    nowPlayingArtworkProvider = Iap2NowPlayingSource::snapshot,
+                    onSeek = { position, track, current ->
+                        io.github.hypercar.session.HyperCarRepo.onCarMediaSeek(position, track) { ownsSession() && current() }
+                    },
                     deviceName = deviceName,
                     onIdentification = { ident ->
                         if (ownsSession()) Iap2Peer.rememberIdentification(safeAddress(socket.remoteDevice),
@@ -1531,7 +1543,9 @@ class Iap2Bluetooth internal constructor(
                         isBmwBluetoothName(receiverName) && isBonded(receiver),
                     navigationEnabled = { ownsSession() && io.github.hypercar.session.HyperCarRepo.hudNavigationAllowed },
                     navigationCue = { io.github.hypercar.navigation.NavigationSources.snapshot() },
-                    onMediaKey = { usage -> io.github.hypercar.session.HyperCarRepo.onIap2MediaKey(usage, wifiIap2 = false, ::ownsSession) },
+                    onGuardedMediaKey = { usage, current ->
+                        io.github.hypercar.session.HyperCarRepo.onIap2MediaKey(usage, wifiIap2 = false) { ownsSession() && current() }
+                    },
                     profile = profile,
                 )
             try {
@@ -1630,9 +1644,11 @@ private class RfcommLinkChannel(
     private val transport: RfcommTransport<BluetoothSocket>,
     private val log: (String) -> Unit,
     private val initiateNegotiation: Boolean = false,
+    lincolnBootstrap: Boolean,
 ) : Iap2LinkChannel, Closeable {
     private val socket = transport.socket
-    private val engine = Iap2LinkEngine(rfcommHudWriteFeedback = true, rfcommWriteFeedback = true)
+    private val engine = Iap2LinkEngine(rfcommHudWriteFeedback = true, rfcommWriteFeedback = true,
+        lincolnBootstrapAckDelay = lincolnBootstrap)
     private val lock = Any()
     private val openedAt = SystemClock.elapsedRealtime()
     private var socketReadBytes = 0L
@@ -1669,6 +1685,7 @@ private class RfcommLinkChannel(
     init {
         engine.hudLog = log
         engine.mfiLog = log
+        if (lincolnBootstrap) engine.rfcommBootstrapLog = { line -> log("$line link_generation=$linkGeneration") }
         engine.onLinkRestart = { trigger ->
             endpointSource.retire()
             linkGeneration++
@@ -1785,20 +1802,24 @@ private class RfcommLinkChannel(
         }
     }
 
-    override val hasQueuedHudMessages: Boolean get() = synchronized(lock) { engine.hasBulkControl }
+    override val hasQueuedHudMessages: Boolean get() = synchronized(lock) { engine.hasHudControl }
+    override val hasQueuedGuardedControl: Boolean get() = synchronized(lock) { engine.hasBulkControl }
 
-    override fun queueHudMessage(
-        bytes: ByteArray, messageId: Int, canStart: () -> Boolean, commitStart: (() -> Boolean)?,
-        onDiscarded: (() -> Unit)?,
+    override fun queueGuardedControl(
+        bytes: ByteArray, canStart: () -> Boolean, hudMessageId: Int, ordered: Boolean,
+        commitStart: (() -> Boolean)?, onDiscarded: (() -> Unit)?, stopMessageId: Int,
     ): Boolean = synchronized(lock) {
-        workerCanSendLocked() && engine.queueBulkControl(bytes, awaitAck = false, messageId, canStart, commitStart,
-            onDiscarded = onDiscarded)
+        workerCanSendLocked() && engine.queueBulkControl(bytes, awaitAck = false, hudMessageId, canStart, commitStart,
+            onDiscarded = onDiscarded, ordered = ordered, rfcommStopMessageId = stopMessageId)
     }
 
-    override fun flushHudMessages(allowHudStart: Boolean, discardUnstartedHud: Boolean) = synchronized(lock) {
+    override fun flushGuardedControl(
+        allowHudStart: Boolean, discardUnstartedHud: Boolean, isStatusStopPending: (Int) -> Boolean,
+    ) = synchronized(lock) {
         if (!workerCanSendLocked()) return@synchronized
         engine.discardUnstartedBulkControl(discardHud = discardUnstartedHud)
-        engine.flushBulkControl(nowMillis(), 8, allowBulkStart = controls.isEmpty(), allowHudStart = allowHudStart)
+        engine.flushBulkControl(nowMillis(), 8, allowBulkStart = controls.isEmpty(), allowHudStart = allowHudStart,
+            isRfcommStopPending = isStatusStopPending)
         drainOutputLocked()
     }
 
@@ -1969,6 +1990,7 @@ private class RfcommLinkChannel(
             terminated = true
             engine.reportDiscardedMfi(if (isCancelled) "local_cancel" else "transport_ended")
             engine.endHudTrace("transport_ended")
+            engine.endBootstrapTrace(if (isCancelled) "local_cancel" else "transport_ended")
             files.clear()
             controls.offer(POISON) // 哨兵：唤醒阻塞的接收方（LBQ 不接受 null）
             readyLatch.countDown()

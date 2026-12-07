@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import io.github.hypercar.HyperCarApp
 import io.github.hypercar.R
+import io.github.hypercar.bluetooth.ReconnectDiscoverability
 import io.github.hypercar.session.HyperCarRepo
 import io.github.hypercar.session.ProjectionTargetEpoch
 import io.github.hypercar.settings.ProjectionTarget
@@ -50,6 +51,7 @@ class HyperCarService : Service() {
     @Volatile private var keeperGeneration: Any? = null
     private var foregroundTypes = 0
     private var projectionWatcher: Job? = null
+    private var discoveryNotificationWatcher: Job? = null
 
     private fun observeProjection() {
         if (projectionWatcher != null) return
@@ -166,6 +168,11 @@ class HyperCarService : Service() {
         if (listeningOnly) releaseLocks() else acquireLocks()
         isRunning = true
         observeProjection()
+        if (discoveryNotificationWatcher == null) discoveryNotificationWatcher = serviceScope.launch {
+            ReconnectDiscoverability.bmwInvitationOffer.collect {
+                if (isRunning && foregroundTypes != 0) refreshNotification()
+            }
+        }
         if (device != null && serviceStart?.source is ProjectionTargetEpoch.Wake.Acl) {
             runCatching {
                 AutoStart.handler?.invoke(applicationContext, device, true, serviceStart.source.observedAt, serviceStart)
@@ -307,11 +314,29 @@ class HyperCarService : Service() {
     }
 
     /** 渠道已在 HyperCarApp 创建（CHANNEL_LINK + R.string.notification_channel_link）。 */
+    private var notificationLocales: android.os.LocaleList? = null
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (notificationLocales == newConfig.locales) return
+        if (foregroundTypes == 0) return
+        refreshNotification()
+    }
+
+    private fun refreshNotification() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        getSystemService(android.app.NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+    }
+
     private fun buildNotification(starting: Boolean = false): Notification {
+        notificationLocales = resources.configuration.locales
+        val aclDiscovery = !starting && ReconnectDiscoverability.bmwInvitationOffer.value?.urgent == true
         // **点通知回 App 首页**（2026-10-31）：之前这条例行通知点了没反应。
         // 用 MainActivity 的 launcher intent，FLAG_ACTIVITY_SINGLE_TOP+RESET_TASK_IF_NEEDED
         // 保证不叠任务栈、回到已存在的实例（不会重建界面丢状态）。
         val open = Intent(this, io.github.hypercar.ui.MainActivity::class.java).apply {
+            if (aclDiscovery) action = io.github.hypercar.ui.MainActivity.ACTION_SHOW_PROJECTION
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -328,12 +353,14 @@ class HyperCarService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle(getString(R.string.notification_link_title))
             .setContentText(when {
-                starting -> "正在启动车机连接"
-                identityOnly -> "iPhone 身份已保留，自动连接暂停中"
-                listeningOnly -> "正在监听车机，等待自动连接"
-                else -> "正在保持与车机的连接"
+                starting -> getString(R.string.notification_start)
+                aclDiscovery -> getString(R.string.notification_allow_discoverability)
+                identityOnly -> getString(R.string.notification_identity)
+                listeningOnly -> getString(R.string.notification_listen)
+                else -> getString(R.string.notification_connected)
             })
             .setContentIntent(pending)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setAutoCancel(false)
             .setPriority(NotificationCompat.PRIORITY_LOW)

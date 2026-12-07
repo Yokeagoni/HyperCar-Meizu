@@ -1,28 +1,34 @@
 package io.github.hypercar.carui
 
 import android.content.Context
+import io.github.hypercar.R
 import io.github.hypercar.iap2.Iap2CallCommand
 import io.github.hypercar.iap2.Iap2CallReport
 import io.github.hypercar.iap2.Iap2CallState
 import io.github.hypercar.iap2.Iap2InCallService
 import kotlinx.coroutines.flow.combine
 
-internal enum class CarCallAction(val label: String, val color: Long) {
-    ANSWER("接听", 0xFF17643C),
-    END("挂断", 0xFFAB282E),
+internal enum class CarCallAction(@androidx.annotation.StringRes val labelRes: Int, val color: Long) {
+    ANSWER(R.string.car_answer, 0xFF17643C),
+    END(R.string.car_end_call, 0xFFAB282E),
+}
+
+internal data class CarCallActionTicket(val popup: CarCallPopup, val epoch: Any, val receivedAtMillis: Long) {
+    fun accepts(current: CarCallPopup?, currentEpoch: Any, nowMillis: Long): Boolean =
+        current == popup && currentEpoch == epoch && nowMillis - receivedAtMillis in 0 until 1_000
 }
 
 internal data class CarCallPopup(
     val id: String?, val state: Iap2CallState, val number: String?, val notificationTime: Long? = null,
     val controlsAvailable: Boolean = true, val notificationActions: List<CarCallAction>? = null,
 ) {
-    val caller get() = number ?: "号码未显示"
-    val title get() = when (state) {
-        Iap2CallState.RINGING -> "来电"
-        Iap2CallState.ACTIVE -> "通话中"
-        Iap2CallState.HELD -> "通话已保持"
-        Iap2CallState.CONNECTING -> if (id == null) "通话" else "呼叫中"
-        else -> "呼叫中"
+    @get:androidx.annotation.StringRes
+    val titleRes get() = when (state) {
+        Iap2CallState.RINGING -> R.string.car_call_incoming
+        Iap2CallState.ACTIVE -> R.string.car_call_active
+        Iap2CallState.HELD -> R.string.car_call_held
+        Iap2CallState.CONNECTING -> if (id == null) R.string.car_call_generic else R.string.car_call_outgoing
+        else -> R.string.car_call_outgoing
     }
     val actions = when {
         !controlsAvailable -> emptyList()
@@ -39,9 +45,21 @@ internal data class CarCallPopup(
         }
     }
 
+    fun hidAction(usage: Int): CarCallAction? = when (usage) {
+        0xb0020 -> when (state) {
+            Iap2CallState.RINGING -> CarCallAction.ANSWER
+            Iap2CallState.ACTIVE, Iap2CallState.SENDING, Iap2CallState.CONNECTING -> CarCallAction.END
+            else -> null
+        }
+        0xb0026 -> CarCallAction.END
+        else -> null
+    }?.takeIf { it in actions }
+
     fun dispatch(context: Context, action: CarCallAction, current: () -> Boolean) {
         if (action !in actions) return
-        fun stillSelected() = current() && Companion.current(context) == this
+        val ticket = CarCallActionTicket(this, epoch(), android.os.SystemClock.elapsedRealtime())
+        fun stillSelected() = current() && ticket.accepts(Companion.current(context), epoch(),
+            android.os.SystemClock.elapsedRealtime())
         if (notificationTime != null) {
             MusicNotificationListener.dispatchCall(this, action, ::stillSelected)
             return
@@ -51,6 +69,8 @@ internal data class CarCallPopup(
     }
 
     companion object {
+        internal fun epoch(): Any = Triple(Iap2InCallService.callEpoch(), MusicNotificationListener.callEpoch,
+            CarCellularCall.epoch)
         fun updates(context: Context) =
             combine(Iap2InCallService.callReports, MusicNotificationListener.dialerCall,
                 CarCellularCall.states(context)) { reports, dialer, cellular ->

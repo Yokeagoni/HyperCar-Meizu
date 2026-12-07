@@ -162,6 +162,8 @@ ID8.5 的 `0x4E0E` 由各条 iAP2 链路独立协商。车机识别消息的可�
 
 #### CarPlay 热点与 DLT Viewer
 
+实车测试中，HyperCar 在 CarPlay 热点上监听 UDP 3490 未收到数据，应用内 DLT Viewer 已移除。
+
 `devicemanager` 的 `P2PProperties` 配置 `BridgeName=br67` 和 `Gateway=172.16.222.97`（`0xe3580c–0xe3583c`）。`network_mgu22` 把 `vlan67`、`veth67` 接入 `br67`，并给这个桥配置 `172.16.222.97/27`，与实车记录的 CarPlay 网关一致。ConnMan 管理 Wi-Fi/P2P。`muap0` 在此固件的默认配置中用于查找蓝牙和 Wi‑Fi 电源启用时要等待的接口（`DELAY_BT_WIFI_POWERON_INTERFACE_SEARCH`），无法凭这个字段确认 CarPlay 热点实际运行的无线接口名。
 
 与车内 DLT 的 `vlan73` 组播路由相比，样本未见面向 `br67`、`vlan67` 或无线接口的 DLT 3490 转发规则，也未发现热点上的 DLT 组播代理。量产规则中出现的 DLT 组播出口是 `vlan73`、`vlan68` 和 `socnet0`。普通热点客户端能否收到 `MGHS` 广播仍需实车验证。COVESA DLT Viewer 可在指定客户端网卡加入 `239.255.42.99`、接收 UDP `3490`，并保存 `.dlt`。加入组播会由操作系统发送 IGMP 成员报告，属于接收订阅，不改变车机日志等级或配对。纯被动检查可先在同一网卡录制 pcapng，再按组播地址及端口过滤。若笔记本作为第二客户端连接，抓包可验证自身收到的组播，但无法用缺失的手机单播判断车机是否发起过邀请。
@@ -197,8 +199,11 @@ ROOT 样本由模拟器资料打包，包含 MGU 的 `release` 配置，现场 B
 | `0x4E03 → 0x4E04`，`0x4E05` 停止 | BMW ID8.5 只回复唯一匹配本轮车机地址且 HFP/A2DP 均已确认的组件。子参数 0/4 表示 HFP/A2DP 已连接。MGU 解码缺省组和空组均得到零位图（`libNmeIAP 0x15a0f0`），设备管理器将该位图写入缓存（`devicemanager 0xb30fd8`），所以未知时等待采样，两项均确认断开时才发空组。重识别后可恢复原订阅，`0x4E05` 整组停止。撤回后挡住未起发回复，已起发的分片和必要重传照常完成。 |
 | `0x4154 → 0x4155`，`0x4156` 停止 | 以本次订阅的新鲜可信采样答首条，通话状态在参数 2。查询失败保留等待；已写出后才记首答。 |
 | `0x4157 → 0x4158`，`0x4159` 停止 | 后台采样绑定 SIM 和订阅代次。只答请求且可确认的字段；字段 9 是麦克风静音状态。信号和注册状态缺失时省略。 |
-| `0x415A`–`0x415D`、`0x415F`、`0x4160` | 车机有发起、接听、挂断、交换、保持、静音路径。App 仅在本轮通话、实际权限和动作条件成立时交给 Android Telecom。 |
+| `0x415A`–`0x415D`、`0x415F`、`0x4160` | 车机有发起、接听、挂断、交换、保持、静音路径。发起仅支持 `Destination=0` 的电话号码，Service 省略时按 `Telephony=1` 处理。App 仅在本轮会话、实际权限和动作条件成立时交给 Android Telecom。 |
+| `0x4161` | 参数 0 的单字节 `0…11` 对应 `0…9`、`*`、`#`，参数 1 可指定通话 UUID。未指定时要求唯一活跃通话。每位在同一 Android Telecom 通话上配对发送约 150 ms 的播放和停止命令，位间隔至少 70 ms。按首段入站时间判断有效期，跨通话状态变化的旧按键会丢弃。延迟播放前复核通话实例、状态、权限及 Wi-Fi iAP2 会话。 |
 | `0x5000 → 0x5001` | 状态与媒体元数据按订阅发送。固件分开收取元数据和封面文件。先确认封面 SETUP 可入队，再让线上先写的 `0x5001` 带封面 ID；SETUP 写出后启动超时。换歌按本轮传输 ID 丢弃未起发旧图并按序发送取消。 |
+
+`ivi_fs/rootfs/usr/bin/telephonymanager` 中，`IAPDeviceHandler::InitiateCall`（`0x60e7fc`）在 `0x60e8c0` 向 iAP 接口传入 Type 0、目标号码和 Service 1。`IAPDeviceHandler::SendDTMF`（`0x60f8e8`）先调用 `convertDTMFStrinValueToCinemoDTMFTone`（`0x60fbe0`），再在 `0x60f9d4` 传入音调枚举和通话字符串。Service 的可选性及 DTMF 字段定义见 CatPlay `core/catplay_csm/src/msg/iap2.rs` 的 `InitiateCall` 和 `SendDTMF`。缺省 Service 拨号及 DTMF 仍需 BMW ID8.5 实车验证。
 
 通话音频有独立的 AirPlay `Telephony` 资源路径，`libNmeCarPlay.so +0xfc068` 可定位 `OnSessionDisableBluetooth`。HFP/SCO 由设备管理侧管理，`devicemanager +0x1704bb8/+0x17047f8` 可定位 HFP 配置和 SCO 超时。手机蓝牙页面显示已断开、`disableBluetooth` 已写出、Wi-Fi iAP2 READY 三项都不足以判断来电时 HFP 始终在线还是由系统恢复。用同轮 HFP Profile、SCO 实际路由及同一通电话的 AirPlay 起流和回执区分。应用图标和 VoiceOver 状态、焦点光标仍按未接入能力处理。
 
@@ -230,9 +235,11 @@ MGU22 的 AirTunes 450.14 在会话中的 `/info` 请求解析 `altScreenURLs`�
 
 `ICDisplay::onSuggestUiUrls` 会保存 URL 匹配结果。IC 尚未就绪时只记录建议（`0x10c3dc–0x10c438`）。`suggestStream` 也会在本机流状态为 2、3 或已有待处理操作时返回（`0x1095b8–0x109628`）。诊断记录实际发送的 URL、同一 RTSP 连接和 CSeq 的回包，以及等待 `showUI` 的结果。空字典回包不授予副屏，也不能用 HUD 的 iAP2 回执代替。
 
+在已核对的 IC 分支中，`ProjectedModeStreamCommand` 的建流分支先校验流配置，再调用 `requestStream`（`carplay 0x10e404–0x10e458 → 0x10d3a4`）。`requestStream` 根据 IC 流状态和显示选项决定是否调用 `ShowUI`（`0x10d424–0x10d568`），这里与 `suggestStream` 都未直接检查 `appStateID=3`。`AudioHandler::reportModesChanged` 通过单独的音频管理代理分发应用与资源状态（`0x20fb68–0x20fc14`）。
+
 MGU 的建议列表构造函数（`carplay 0x4a6950`）按状态提供空列表、根地址，或依次提供根地址和地图地址。HyperCar 对认证 IC 按收到的顺序选取支持的地址，同一路径只建议一次，按固件匹配规则使用裸地址；缺少整个字段时才使用配置里的两个地址兜底。可按同一 RTSP 连接比对 `/info altScreenSuggestUIURLs` 与 `map suggestion written`。前者保留已识别地址及其参数，其他值以占位符记录。
 
-盒子发送端 `xiap2` 的 `0x49378` 将主屏上下文编码为 `changeUIContext`，地址位于 `params.url`。HyperCar 在协商了 `uiContext` 并确认 BMW IC 后，每次高德实际进入投影主屏全屏时上报一次 `maps:`。地图卡继续走原有的 `suggestUI`。会话内 `/info` 日志按 IC 和 Stage 区分 `initialURL`；实车是否因此返回 IC 的 `showUI` 仍需对照同一会话验证。
+盒子发送端 `xiap2` 的 `0x49378` 将主屏上下文编码为 `changeUIContext`，地址位于 `params.url`。HyperCar 在协商了 `uiContext` 并确认 BMW IC 后，按实际全屏地图页面和主屏连接上报 `maps:`，主屏重建后会重新上报仍打开的地图页。车机接受上下文后，只要同一路线和主屏画面仍有效，App 等导航恢复可用后可为该路线补发一次 `suggestUI`。车机发来 `showUI` 或 `stopUI` 后由车机控制仪表地图。地图卡继续走原有的 `suggestUI`。会话内 `/info` 日志按 IC 和 Stage 区分 `initialURL`。
 
 ### MGU22 HUD 的路线元数据门槛
 

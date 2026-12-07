@@ -32,11 +32,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.hypercar.R
 
 @Composable
-internal fun CarHomeCallPopup(activity: CarHomeActivity, modifier: Modifier = Modifier) {
-    val updates = remember(activity) { CarCallPopup.updates(activity) }
-    val initial = remember(activity) { CarCallPopup.current(activity) }
+internal fun CarHomeCallPopup(home: CarHomeWindow, modifier: Modifier = Modifier) {
+    val updates = remember(home) { CarCallPopup.updates(home.context) }
+    val initial = remember(home) { CarCallPopup.current(home.context) }
     val current by updates.collectAsState(initial = initial)
     val popup = current ?: return
     val layout by CarDisplayLayout.state.collectAsState()
@@ -56,20 +57,20 @@ internal fun CarHomeCallPopup(activity: CarHomeActivity, modifier: Modifier = Mo
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(popup.title, color = Color(0xFFD6DFEF), style = MaterialTheme.typography.titleMedium)
-                Text(popup.caller, color = Color.White, style = MaterialTheme.typography.headlineSmall,
+                Text(carString(popup.titleRes), color = Color(0xFFD6DFEF), style = MaterialTheme.typography.titleMedium)
+                Text(popup.number ?: carString(R.string.car_number_hidden), color = Color.White, style = MaterialTheme.typography.headlineSmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     for (action in popup.actions) {
                         key(popup, action) {
                             Button(
-                                onClick = { popup.dispatch(activity, action, activity::ownsCallPopup) },
+                                onClick = { popup.dispatch(home.context, action, home::ownsCallPopup) },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).then(
                                     if (popup.actions.first() == action) Modifier.focusRequester(firstAction) else Modifier,
                                 ),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(action.color),
                                     contentColor = Color.White),
-                            ) { Text(action.label) }
+                            ) { Text(carString(action.labelRes)) }
                         }
                     }
                 }

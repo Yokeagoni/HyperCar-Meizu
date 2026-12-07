@@ -62,9 +62,10 @@ class Id9BluetoothBootstrapTest {
             Iap2Csm.group(groups[1].id, groups[1].value))
     }
 
-    @Test fun otherProfilesKeepTheOriginalWirelessOnlyAvailabilityBytes() {
+    @Test fun wirelessOnlyProfilesKeepTheOriginalAvailabilityBytes() {
         val mac = "02:13:24:35:46:57"
-        for (profile in HeadUnitProfiles.builtin.filter { it.id != "bmw_id9" }) {
+        val dualTransport = setOf(HeadUnitProfiles.BMW_ID9.id, HeadUnitProfiles.LINCOLN_ID)
+        for (profile in HeadUnitProfiles.builtin.filterNot { it.id in dualTransport }) {
             val channel = Channel()
             Iap2SenderSession(channel, {}, bluetoothMac = mac, onEndpoint = {},
                 profile = profile, nanoTime = { channel.time }, verifyAccessory = ::fixtureProof).run(10_000)
@@ -111,6 +112,8 @@ class Id9BluetoothBootstrapTest {
         val manufacturer: String = "BMW Group",
         val cancelOnChallenge: Boolean = false,
         val extraReceiveIds: ByteArray = byteArrayOf(),
+        val extraSendIds: ByteArray = byteArrayOf(),
+        val boxLegacy: Boolean = false,
     ) : Iap2LinkChannel {
         override var isCancelled = false
             private set
@@ -120,6 +123,7 @@ class Id9BluetoothBootstrapTest {
         val availabilityAckPolicy = mutableListOf<Boolean>()
         val queue = ArrayDeque<ByteArray>()
         var onSend: (Iap2Csm.Frame) -> Unit = {}
+        var onRead: (Iap2Csm.Frame) -> Unit = {}
         var time = 1_000_000L
         var closeAtNanos = Long.MAX_VALUE
         override var linkGeneration = 0L
@@ -129,7 +133,9 @@ class Id9BluetoothBootstrapTest {
         override fun peerMaxControlPayload() = 65525
         override fun close() {}
         override fun recvControl(timeoutMillis: Long): ByteArray? {
-            if (queue.isNotEmpty()) return queue.removeFirst()
+            if (queue.isNotEmpty()) return queue.removeFirst().also { bytes ->
+                Iap2Csm.Parser().offer(bytes).forEach(onRead)
+            }
             time += timeoutMillis * 1_000_000
             return null
         }
@@ -140,11 +146,14 @@ class Id9BluetoothBootstrapTest {
                 when (frame.messageId) {
                     0x1d00 -> queue += Iap2Csm.encode(0x1d01,
                         Iap2Csm.string(0,"BMW-fixture") + Iap2Csm.string(1,model) + Iap2Csm.string(2,manufacturer) +
-                        Iap2Csm.param(6,byteArrayOf(0xaa.toByte(),1,0xaa.toByte(),3,0x43,1) +
+                        Iap2Csm.param(6,byteArrayOf(0xaa.toByte(),1,0xaa.toByte(),3) +
+                            (if(boxLegacy) byteArrayOf(0xea.toByte(),3) else byteArrayOf(0x43,1)) +
                             (if(serial!=null) byteArrayOf(0xaa.toByte(),6) else byteArrayOf()) +
-                            (if(legacy) byteArrayOf(0x57,3) else byteArrayOf())) +
-                        Iap2Csm.param(7,byteArrayOf(0xaa.toByte(),0,0xaa.toByte(),2,0x43,0) + extraReceiveIds +
-                            (if(legacy) byteArrayOf(0x57,2) else byteArrayOf())))
+                            (if(legacy) byteArrayOf(0x57,3) else byteArrayOf()) + extraSendIds) +
+                        Iap2Csm.param(7,byteArrayOf(0xaa.toByte(),0,0xaa.toByte(),2) +
+                            (if(boxLegacy) byteArrayOf(0xea.toByte(),0) else byteArrayOf(0x43,0)) + extraReceiveIds +
+                            (if(legacy) byteArrayOf(0x57,2) else byteArrayOf())) +
+                        if(boxLegacy) Iap2Csm.group(10, Iap2Csm.u8(0, 8), Iap2Csm.string(1, "com.bmw.carplay")) else byteArrayOf())
                     0xaa00 -> queue += if(serial!=null && frame.body.isNotEmpty())
                         Iap2Csm.encode(0xaa06,serialOverride ?: Iap2Csm.param(0,serial))
                         else Iap2Csm.encode(0xaa01,certificate)
@@ -432,12 +441,13 @@ class Id9BluetoothBootstrapTest {
         Iap2SenderSession(channel, {}, onEndpoint = onEndpoint, profile = profile, nanoTime = { channel.time }, verifyAccessory = ::fixtureProof)
 
     private fun updatedIdentity(legacy: Boolean, start: Boolean = true, optionalHid: Boolean = false,
-        extraReceiveIds: ByteArray = byteArrayOf()): ByteArray {
+        extraReceiveIds: ByteArray = byteArrayOf(), availability: Boolean = true): ByteArray {
         val sends = byteArrayOf(0xaa.toByte(), 1, 0xaa.toByte(), 3) +
             (if (start) byteArrayOf(0x43, 1) else byteArrayOf()) +
             (if (optionalHid) byteArrayOf(0x68, 0) else byteArrayOf()) +
             (if (legacy) byteArrayOf(0x57, 3) else byteArrayOf())
-        val receives = byteArrayOf(0xaa.toByte(), 0, 0xaa.toByte(), 2, 0x43, 0) +
+        val receives = byteArrayOf(0xaa.toByte(), 0, 0xaa.toByte(), 2) +
+            (if (availability) byteArrayOf(0x43, 0) else byteArrayOf()) +
             (if (legacy) byteArrayOf(0x57, 2) else byteArrayOf()) + extraReceiveIds
         return Iap2Csm.encode(0x1d01, Iap2Csm.string(0, "BMW-fixture") + Iap2Csm.string(1, "IDC23-fixture") +
             Iap2Csm.string(2, "BMW Group") + Iap2Csm.param(6, sends) + Iap2Csm.param(7, receives))
@@ -683,6 +693,123 @@ class Id9BluetoothBootstrapTest {
         assertEquals(listOf(0x1d02, 0x5702, 0x1d02, 0x4300), ids.filter { it in setOf(0x1d02, 0x5702, 0x4300) })
     }
 
+    @Test fun boxLegacySwitchesImmediatelyAndRejectsTheOldReplyAfterNewIdentification() {
+        for (staleReply in listOf(false, true)) {
+            val channel = Channel(legacy = true, boxLegacy = true, replyWithWifi = false)
+            var legacyRequestAt = 0L
+            var availabilityAt = 0L
+            channel.onSend = { frame ->
+                when (frame.messageId) {
+                    0x5702 -> {
+                        legacyRequestAt = channel.time
+                        val update = updatedIdentity(legacy = false, availability = false)
+                        channel.queue += if (staleReply) update + wifiConfiguration() else update
+                    }
+                    0x4300 -> availabilityAt = channel.time
+                }
+            }
+            val endpoints = mutableListOf<CarPlayEndpoint>()
+            assertEquals("fixture-ap", bmwSession(channel, HeadUnitProfiles.BMW_ID85, endpoints::add).run(10_000).ssid)
+            assertTrue(legacyRequestAt > 0)
+            assertEquals(legacyRequestAt, availabilityAt)
+            assertEquals(listOf("fixture-ap"), endpoints.map { it.ssid })
+            assertEquals(listOf(0x1d02, 0x5702, 0x1d02, 0x4300),
+                channel.sent.map { it.messageId }.filter { it in setOf(0x1d02, 0x5702, 0x4300) })
+        }
+    }
+
+    @Test fun boxLegacyProbesTheNewProtocolEvenAfterPublishingUsableWifi() {
+        val channel = Channel(legacy = true, boxLegacy = true, replyWithWifi = false)
+        channel.onSend = { frame ->
+            if (frame.messageId == 0x5702) channel.queue += wifiConfiguration()
+        }
+        val endpoints = mutableListOf<CarPlayEndpoint>()
+        val session = bmwSession(channel, HeadUnitProfiles.BMW_ID85, endpoints::add)
+        assertEquals("legacy-ap", session.run(10_000).ssid)
+        assertTrue(channel.sent.none { it.messageId == 0x4300 })
+
+        val update = updatedIdentity(legacy = false)
+        val stale = Iap2Csm.encode(0x5703, Iap2Csm.string(1, "stale-ap") + Iap2Csm.string(2, "fixture-pass"))
+        channel.queue += update + update + stale
+        channel.closeAtNanos = channel.time + 500_000_000L
+        session.pumpIncomingForever()
+        assertEquals(1, channel.sent.count { it.messageId == 0x4300 })
+        assertEquals(listOf("legacy-ap", "fixture-ap"), endpoints.map { it.ssid })
+    }
+
+    @Test fun boxLegacyDoesNotReopenOldEaOnANewProtocolRetry() {
+        val channel = Channel(legacy = true, boxLegacy = true, replyWithWifi = false, replyWithEndpoint = false)
+        val endpoints = mutableListOf<CarPlayEndpoint>()
+        val availabilityTimes = mutableListOf<Long>()
+        channel.onSend = { frame ->
+            if (frame.messageId == 0x5702) channel.queue += wifiConfiguration()
+            if (frame.messageId == 0x4300) {
+                availabilityTimes += channel.time
+                if (availabilityTimes.size == 2) channel.queue += startSession()
+            }
+        }
+        val session = bmwSession(channel, HeadUnitProfiles.BMW_ID85, endpoints::add)
+        assertEquals("legacy-ap", session.run(10_000).ssid)
+        val update = updatedIdentity(legacy = false)
+        channel.queue += update + update
+        channel.closeAtNanos = channel.time + 7_500_000_000L
+        session.pumpIncomingForever()
+        assertEquals(2, availabilityTimes.size)
+        assertTrue(availabilityTimes[1] - availabilityTimes[0] >= 5_000_000_000L)
+        assertTrue(channel.sent.none { it.messageId == 0xea00 })
+        assertEquals(listOf("legacy-ap", "fixture-ap"), endpoints.map { it.ssid })
+    }
+
+    @Test fun bmwRestoresLegacyWifiEvenWithAnExistingEndpointAndDiscardsTheRetiredStartReport() {
+        checkBmwRestoresLegacyWifi(ByteArray(0))
+    }
+
+    @Test fun bmwKeepsWifiRecoveryAcrossAnIntermediateIdentityWithoutWifi() {
+        checkBmwRestoresLegacyWifi(
+            updatedIdentity(legacy = false, start = false, availability = false) + startSession(),
+        )
+    }
+
+    private fun checkBmwRestoresLegacyWifi(intermediateIdentity: ByteArray) {
+        for (declaresStart in listOf(false, true)) {
+            val channel = Channel(legacy = true, boxLegacy = true, replyWithWifi = false, replyWithEndpoint = false)
+            var legacyRequests = 0
+            val fresh = Iap2Csm.encode(0x5703, Iap2Csm.string(1, "restored-ap") + Iap2Csm.string(2, "fixture-pass"))
+            val freshStart = Iap2Csm.encode(0x4301, Iap2Csm.u32(2, 7000))
+            channel.onSend = { frame ->
+                if (frame.messageId == 0x5702) {
+                    legacyRequests++
+                    channel.queue += if (legacyRequests == 1) wifiConfiguration() else fresh + freshStart
+                }
+            }
+            val endpoints = mutableListOf<CarPlayEndpoint>()
+            val session = bmwSession(channel, HeadUnitProfiles.BMW_ID85, endpoints::add)
+            assertEquals("legacy-ap", session.run(10_000).ssid)
+            channel.queue += updatedIdentity(legacy = false) +
+                intermediateIdentity +
+                updatedIdentity(legacy = true, start = declaresStart, availability = false) + startSession()
+            channel.closeAtNanos = channel.time + 2_500_000_000L
+            session.pumpIncomingForever()
+            assertEquals(1, channel.sent.count { it.messageId == 0x4300 })
+            assertEquals(2, legacyRequests)
+            assertEquals(listOf("legacy-ap", "restored-ap", "restored-ap"), endpoints.map { it.ssid })
+            assertEquals(7000, endpoints.last().airPlayPort)
+        }
+    }
+
+    @Test fun explicitBmwLegacyTimeoutContinuesLegacyProbesWhenStartReportsAreDeclared() {
+        val channel = Channel(legacy = true, boxLegacy = true, extraSendIds = byteArrayOf(0x43, 1),
+            replyWithWifi = false, replyWithEndpoint = false)
+        val session = bmwSession(channel, HeadUnitProfiles.BMW_ID85)
+        assertNull(session.run(10_000).ssid)
+        val initialRequests = channel.sent.count { it.messageId == 0x5702 }
+        assertTrue(initialRequests > 0)
+        channel.closeAtNanos = channel.time + 6_500_000_000L
+        session.pumpIncomingForever()
+        assertTrue(channel.sent.count { it.messageId == 0x5702 } > initialRequests)
+        assertTrue(channel.sent.none { it.messageId in setOf(0xea00, 0x4300) })
+    }
+
     @Test fun id85StillReprobesAvailabilityAfterTheSessionWaitExpires() {
         val channel = Channel(legacy = true, replyWithWifi = false, replyWithEndpoint = false)
         channel.onSend = { frame ->
@@ -724,6 +851,61 @@ class Id9BluetoothBootstrapTest {
         }
     }
 
+    @Test fun lincolnPublishesLegacyWifiThenSendsBothTransportGroupsBeforeReadingTheEndpoint() {
+        val mac = "02:13:24:35:46:57"
+        val wired = "84B958C48A71A5C6DDB03B11"
+        val profile = HeadUnitProfiles.builtin.single { it.id == "lincoln_generic" }
+        for (declared in listOf(true, false)) {
+            val channel = Channel(legacy = true, model = "Lincoln", manufacturer = "Yanfeng Visteon (Chongqing)",
+                extraReceiveIds = if (declared) byteArrayOf(0x4e, 0x0e) else byteArrayOf())
+            val sequence = mutableListOf<Int>()
+            val receives = mutableListOf<List<Int>>()
+            channel.onSend = { sequence += it.messageId }
+            channel.onRead = {
+                if (it.messageId == 0x4301) receives += channel.sent.map { frame -> frame.messageId }
+            }
+            Iap2SenderSession(channel, {}, bluetoothMac = mac, profile = profile,
+                onEndpoint = { if (sequence.lastOrNull() != 0x4301) sequence += if (0x4300 in sequence) 0x4301 else 0x5703 },
+                nanoTime = { channel.time }, verifyAccessory = ::fixtureProof).run(10_000)
+            assertEquals(listOf(0xaa05, 0x4e0c, 0x5702), sequence.drop(sequence.indexOf(0xaa05)).take(3))
+            val challenge = channel.sent.single { it.messageId == 0xaa02 }
+            assertEquals(32, Iap2Csm.parseParams(challenge.body).single().value.size)
+            val availability = channel.sent.single { it.messageId == 0x4300 }
+            assertArrayEquals(
+                Iap2Csm.group(0, Iap2Csm.u8(0, 1) + Iap2Csm.string(1, wired)) +
+                    Iap2Csm.group(1, Iap2Csm.u8(0, 1) + Iap2Csm.string(1, mac)),
+                availability.body,
+            )
+            val reports = channel.sent.filter { it.messageId == 0x4e0e }
+            assertEquals(1, receives.size)
+            if (declared) {
+                assertArrayEquals(Iap2Csm.string(0, mac) + Iap2Csm.string(1, wired), reports.single().body)
+                assertEquals(listOf(0x4300, 0x4e0e, 0x4301), sequence.drop(sequence.indexOf(0x4300)).take(3))
+                assertEquals(listOf(0x4300, 0x4e0e), receives.single().takeLast(2))
+            } else {
+                assertTrue(reports.isEmpty())
+                assertEquals(0x4300, receives.single().last())
+            }
+            assertTrue(sequence.indexOf(0x5702) < sequence.indexOf(0x5703))
+            assertTrue(sequence.indexOf(0x5703) in 0 until sequence.indexOf(0x4300))
+            assertTrue(sequence.none { it == 0xea00 })
+        }
+    }
+
+    @Test fun lincolnRequestsWifiBeforeWaitingForAdvertisedOptionalHid() {
+        val channel = Channel(legacy = true, model = "Lincoln", manufacturer = "Yanfeng Visteon (Chongqing)",
+            extraSendIds = byteArrayOf(0x68, 0))
+        val bootstrap = mutableListOf<Pair<Int, Long>>()
+        channel.onSend = {
+            if (it.messageId in setOf(0xaa05, 0x4e0c, 0x5702)) bootstrap += it.messageId to channel.time
+        }
+        Iap2SenderSession(channel, {}, profile = HeadUnitProfiles.LINCOLN, onEndpoint = {},
+            nanoTime = { channel.time }, verifyAccessory = ::fixtureProof).run(10_000)
+
+        assertEquals(listOf(0xaa05, 0x4e0c, 0x5702), bootstrap.map { it.first })
+        assertEquals(bootstrap.first().second, bootstrap.last().second)
+    }
+
     @Test fun id85ReportsOnceWhenReidentificationAddsTransportIdentifier() {
         val channel = Channel()
         val session = Iap2SenderSession(channel, {}, profile = HeadUnitProfiles.BMW_ID85,
@@ -762,8 +944,8 @@ class Id9BluetoothBootstrapTest {
         }
     }
     @Test fun otherProtocolsKeepWirelessUpdateAfterLegacyGreetings() {
-        val boxProfiles = setOf(HeadUnitProfiles.BMW_ID85.id, HeadUnitProfiles.MOTORCYCLE.id)
-        for (profile in HeadUnitProfiles.builtin.filter { it.id !in boxProfiles }) {
+        val dedicatedProfiles = setOf(HeadUnitProfiles.BMW_ID85.id, HeadUnitProfiles.MOTORCYCLE.id, HeadUnitProfiles.LINCOLN_ID)
+        for (profile in HeadUnitProfiles.builtin.filter { it.id !in dedicatedProfiles }) {
             val channel = Channel(legacy = true)
             Iap2SenderSession(channel,{},onEndpoint={},profile=profile,nanoTime={channel.time}, verifyAccessory = ::fixtureProof).run(10_000)
             val ids = channel.sent.map { it.messageId }

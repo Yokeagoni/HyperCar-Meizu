@@ -9,6 +9,8 @@ class JiuyinProfileTest {
         assertFalse(p.verified)
         assertFalse(p.dropProfilesBeforeIap2)
         assertFalse(p.allowOutboundIap2)
+        assertFalse(p.offersCompatibilityCaff)
+        assertEquals(p, p.withCompatibilityCaff("00:88:21:04:58:04"))
         assertTrue(p.airplayAudioEnabled)
         assertEquals("generic", p.protocolProfileId)
         assertEquals(listOf(p), HeadUnitPicker.search(HeadUnitProfiles.builtin, "九音 M752"))

@@ -191,7 +191,7 @@ impl ScreenSession {
         Ok(())
     }
 
-    pub async fn reconcile_resource(&self, modes: &Arc<Mutex<Modes>>) -> Result<(), String> {
+    pub async fn reconcile_resource(&self, modes: &Arc<Mutex<Modes>>, audio_return: Option<u64>) -> Result<(), String> {
         // Event dispatch is already running before the initial global RECORD. It may update
         // arbitration, but no lifecycle SETUP can precede successful session activation.
         if !self.activated.load(Ordering::Acquire) { return Ok(()); }
@@ -209,6 +209,9 @@ impl ScreenSession {
             crate::emit_log(&format!("SCREEN-LIFECYCLE: modes feedback revision={revision} RTSP_status={} business_status={business:?}; receiver display unconfirmed", response.status()));
             if response.status() != 200 || business.is_some_and(|s| s != 0) {
                 return Err("画面资源声明未被接受".into());
+            }
+            if let Some(epoch) = audio_return.filter(|_| crate::audio_resource::response_accepted(response.status(), &response.body)) {
+                self.control.confirm_receiver_audio_return(modes, epoch);
             }
             if modes.lock().screen_grant_generation() != revision { continue; }
             let failed = self.params.pipeline.lock().video_stream == "FAILED";
@@ -322,7 +325,7 @@ pub(crate) mod tests {
                 wifi_mac_address:None,
                 car_ip:"127.0.0.1".into(),airplay_port:7000,device_id:"test".into(),device_name:"Test phone".into(),identity_path:"unused".into(),
                 receiver_id:None,receiver_model:None,receiver_previously_connected:true,enable_audio:true,audio_codec:String::new(),video_codec:String::new(),bmw_capabilities:true,microphone_probe:None,keep_alive_stats:false,request_receiver_stats:false,
-                independent_navigation_audio: true,
+                call_audio_enabled: false, independent_navigation_audio: true,
                 head_unit_profile:if mbux { "mercedes_mbux" } else { "bmw_id85" }.into(), jiuyin_wire_compat:false,
                 bmw_box_bootstrap:!mbux,skip_bluetooth_handoff:false,m2pro_bluetooth_handoff:false,m2pro_can_learn:false,denso_outback_hint:false,mbux_screen_bootstrap:mbux,id9_screen_bootstrap:false,nbt_audio_first:false,mbux_media_compat:false,desktop_receiver:false,width:1920,height:720,touch_display:None,touch_rect:None,
                 encoder_size:Arc::new(Mutex::new((1920,720))),touch_size:Arc::new(Mutex::new((1920,720))),
@@ -337,7 +340,7 @@ pub(crate) mod tests {
         }
         fn reconcile(&self)->tokio::task::JoinHandle<Result<(),String>> {
             let session=self.session.clone();let modes=self.modes.clone();
-            tokio::spawn(async move {session.reconcile_resource(&modes).await})
+            tokio::spawn(async move {session.reconcile_resource(&modes, None).await})
         }
         fn update(&self,f:impl FnOnce(&mut Modes)) {
             let mut modes=self.modes.lock();f(&mut modes);

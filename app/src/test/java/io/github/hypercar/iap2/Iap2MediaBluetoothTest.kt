@@ -11,10 +11,53 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.security.KeyPairGenerator
 import java.security.Signature
-import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 
 class Iap2MediaBluetoothTest {
+    @Test fun bluetoothSeekIsRevokedAsSoonAsTheLinkGenerationChangesBeforeTheWorkerResets() {
+        val channel = Channel(subscribeEarly = true)
+        val requests = mutableListOf<() -> Boolean>()
+        val keys = mutableListOf<() -> Boolean>()
+        val session = Iap2SenderSession(channel, {}, profile = HeadUnitProfiles.WINPLAY,
+            nanoTime = { channel.time }, verifyAccessory = ::fixtureProof,
+            nowPlayingProvider = { Iap2NowPlaying(title = "same", canSeek = true) },
+            onGuardedMediaKey = { _, current -> keys += current },
+            onSeek = { _, _, current -> requests += current })
+        session.run(10_000)
+        channel.queue += Iap2Csm.encode(0x5003, Iap2Csm.u32(0, 1000))
+        var restarts = 0
+        channel.onIdleRead = {
+            if (restarts++ == 0) {
+                assertTrue(requests.single()())
+                assertTrue(keys.single()())
+                channel.linkGeneration++ // The main-thread request can run before pumpIncomingForever resets.
+                assertFalse(requests.single()())
+                assertFalse(keys.single()())
+            } else {
+                assertFalse(requests.single()())
+                assertFalse(keys.first()())
+                assertTrue(keys.last()())
+                channel.open = false
+            }
+        }
+        session.pumpIncomingForever()
+    }
+
+    @Test fun bluetoothSeekAfterAuthenticationIsRevokedByStop() {
+        val channel = Channel(subscribeEarly = true)
+        val state = Iap2NowPlaying(title = "seekable", status = 2, canSeek = true, durationMs = 60000)
+        val seeks = mutableListOf<Triple<Long, Iap2NowPlayingTrack, () -> Boolean>>()
+        val session = Iap2SenderSession(channel, {}, onEndpoint = {}, profile = HeadUnitProfiles.WINPLAY,
+            nanoTime = { channel.time }, nowPlayingProvider = { state }, verifyAccessory = ::fixtureProof,
+            onSeek = { position, track, current -> seeks += Triple(position, track, current) })
+        session.run(10_000)
+        channel.queue += Iap2Csm.encode(0x5003, Iap2Csm.u32(0, 25000)) + Iap2Csm.encode(0x5002) +
+            Iap2Csm.encode(0x5003, Iap2Csm.u32(0, 30000))
+        channel.endWhenEmpty = true
+        session.pumpIncomingForever()
+        assertEquals(25000L, seeks.single().first)
+        assertFalse(seeks.single().third())
+    }
     @Test fun id85SkipsInvalidInitialAndLateIdentificationWithoutReplacingCapabilities() {
         val invalid = Iap2Csm.encode(0x1d01, Iap2Csm.string(1, "bad-model") +
             Iap2Csm.u16(7, 0x5702) + Iap2Csm.u16(7, 0x4300))
@@ -211,7 +254,7 @@ class Iap2MediaBluetoothTest {
                     }
                 })
             val session = Iap2SenderSession(channel, {}, pairedReceiver = true, bondedBmwInbound = true,
-                nanoTime = { channel.time }, verifyMfi3Certificate = { keys.public as ECPublicKey }, verifyAccessory = ::fixtureProof)
+                nanoTime = { channel.time }, verifyHardwareCertificate = { keys.public }, verifyAccessory = ::fixtureProof)
             session.run(10_000)
             val originalMessages = channel.sent.size
             channel.queue += byteArrayOf()
@@ -242,6 +285,56 @@ class Iap2MediaBluetoothTest {
         }
     }
 
+    @Test fun mgu48LegacyCertificateReachesTheTwentyByteChallengeAndRejectsAnInvalidSignature() {
+        val leaf = javaClass.getResourceAsStream("/io/github/hypercar/iap2/mfi2-leaf.der")!!.use { it.readBytes() }
+        val channel = Channel(controlVersion = 1, certificateBody = Iap2Csm.param(0, leaf),
+            identificationExchange = legacyBmwIdentification("MGU-48-P"), signChallenge = {
+                assertEquals(20, it.size)
+                ByteArray(128)
+            })
+        val session = Iap2SenderSession(channel, {}, pairedReceiver = true, nanoTime = { channel.time })
+        assertThrows(java.io.IOException::class.java) { session.run(10_000) }
+        assertEquals(listOf(0xaa00, 0xaa02, 0xaa04), channel.sent)
+    }
+
+    @Test fun bmwAppsAndClassicCarPlayChooseMfi2FromTheVerifiedRsaKey() {
+        val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(1024) }.generateKeyPair()
+        val digestInfo = byteArrayOf(0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0, 0x04, 0x14)
+        val cases = listOf(
+            Triple(1, appsIdentification(), null),
+            Triple(1, legacyBmwIdentification("MGU-48-P"), "fixture-ap"),
+            Triple(2, legacyBmwIdentification("MGU-55-BMW"), "fixture-ap"),
+            Triple(2, legacyBmwIdentification("MGU-86-BMW"), "fixture-ap"),
+        )
+        for ((version, identity, ssid) in cases) {
+            for (valid in listOf(true, false)) {
+                val channel = Channel(controlVersion = version, identificationExchange = identity,
+                    signChallenge = { challenge ->
+                        assertEquals(20, challenge.size)
+                        val signed = challenge.copyOf()
+                        if (!valid) signed[0] = (signed[0].toInt() xor 1).toByte()
+                        Signature.getInstance("NONEwithRSA").run {
+                            initSign(keys.private)
+                            update(digestInfo + signed)
+                            sign()
+                        }
+                    })
+                val session = Iap2SenderSession(channel, {}, pairedReceiver = true, nanoTime = { channel.time },
+                    verifyHardwareCertificate = { keys.public })
+                val resultId = if (valid) 0xaa05 else 0xaa04
+                if (valid) assertEquals(ssid, session.run(10_000).ssid)
+                else assertThrows(java.io.IOException::class.java) { session.run(10_000) }
+                val authentication = listOf(0xaa00, 0xaa02, resultId)
+                val identification = listOf(0x1d00, 0x1d02)
+                val expected = if (version == 2) identification + authentication
+                    else authentication + if (valid) identification else emptyList()
+                assertEquals(expected, channel.sent.take(expected.size))
+                assertEquals(valid && ssid != null, 0x5702 in channel.sent)
+                assertEquals(valid, 0xaa05 in channel.sent)
+            }
+        }
+    }
+
     @Test fun bmwId85V1AuthenticatesBeforeIdentificationOnFirstPairingAndOutboundReconnect() {
         val keys = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
             .generateKeyPair()
@@ -251,7 +344,7 @@ class Iap2MediaBluetoothTest {
             })
             val session = Iap2SenderSession(channel, {}, onEndpoint = {}, profile = HeadUnitProfiles.BMW_ID85,
                 pairedReceiver = paired, nanoTime = { channel.time },
-                verifyMfi3Certificate = { keys.public as ECPublicKey }, verifyAccessory = ::fixtureProof)
+                verifyHardwareCertificate = { keys.public }, verifyAccessory = ::fixtureProof)
             assertNull(session.run(10_000).ssid)
             assertEquals(listOf(0xaa00, 0xaa02, 0xaa05, 0x1d00, 0x1d02), channel.sent.take(5))
         }
@@ -270,7 +363,7 @@ class Iap2MediaBluetoothTest {
                 } else ByteArray(64)
             })
         val session = Iap2SenderSession(channel, {}, pairedReceiver = true,
-            nanoTime = { channel.time }, verifyMfi3Certificate = { keys.public as ECPublicKey }, verifyAccessory = ::fixtureProof)
+            nanoTime = { channel.time }, verifyHardwareCertificate = { keys.public }, verifyAccessory = ::fixtureProof)
         session.run(10_000)
         assertEquals(1, channel.sent.count { it == 0xaa05 })
         val originalMessages = channel.sent.size
@@ -295,7 +388,7 @@ class Iap2MediaBluetoothTest {
             })
             val session = Iap2SenderSession(channel, {}, onEndpoint = {}, profile = HeadUnitProfiles.BMW_ID6,
                 pairedReceiver = true, nanoTime = { channel.time }, bondedBmwInbound = true,
-                verifyMfi3Certificate = { keys.public as ECPublicKey }, verifyAccessory = ::fixtureProof)
+                verifyHardwareCertificate = { keys.public }, verifyAccessory = ::fixtureProof)
             val endpoint = session.run(10_000)
             assertEquals(listOf(0xaa00, 0xaa02, 0xaa05, 0x1d00, 0x1d02), channel.sent.take(5))
             assertEquals(1, channel.sent.count { it == 0xaa00 })
@@ -390,7 +483,7 @@ class Iap2MediaBluetoothTest {
             nanoTime = { channel.time }, pairedReceiver = true, verifyAccessory = ::fixtureProof)
 
         assertEquals("fixture-ap", session.run(10_000).ssid)
-        assertEquals(listOf(0x1d02, 0x5702, 0x1d02, 0x4300),
+        assertEquals(listOf(0x1d02, 0x5702, 0x1d02),
             channel.sent.filter { it in setOf(0x1d02, 0x5702, 0x4300) })
     }
 
@@ -407,7 +500,7 @@ class Iap2MediaBluetoothTest {
                     }
                 })
             val session = Iap2SenderSession(channel, {}, profile = HeadUnitProfiles.BMW_ID85,
-                nanoTime = { channel.time }, pairedReceiver = true, verifyMfi3Certificate = { keys.public as ECPublicKey }, verifyAccessory = ::fixtureProof)
+                nanoTime = { channel.time }, pairedReceiver = true, verifyHardwareCertificate = { keys.public }, verifyAccessory = ::fixtureProof)
 
             if (valid) {
                 assertEquals("fixture-ap", session.run(10_000).ssid)
@@ -436,7 +529,7 @@ class Iap2MediaBluetoothTest {
                     }
                 })
             val session = Iap2SenderSession(channel, {}, profile = HeadUnitProfiles.BMW_ID85,
-                nanoTime = { channel.time }, verifyMfi3Certificate = { keys.public as ECPublicKey }, verifyAccessory = ::fixtureProof)
+                nanoTime = { channel.time }, verifyHardwareCertificate = { keys.public }, verifyAccessory = ::fixtureProof)
 
             if (valid) assertEquals("fixture-ap", session.run(10_000).ssid)
             else assertThrows(java.io.IOException::class.java) { session.run(10_000) }
@@ -520,23 +613,27 @@ class Iap2MediaBluetoothTest {
         }
     }
 
-    @Test fun mgu55WifiRequestIsIndependentOfOptionalEaAndHidReplies() {
-        for ((model, expectedDelayMs) in listOf("MGU-55-BMW" to 100L, "MGU-86-BMW" to 2300L)) {
+    @Test fun declaredBmwLegacyWifiUsesTheBoxSequenceRegardlessOfModel() {
+        for ((model, paired) in listOf("MGU-55-BMW" to false, "MGU-55-BMW" to true, "MGU-86-BMW" to false)) {
             val lateStatus = Iap2Csm.encode(0xea03, Iap2Csm.u16(0, 1) + Iap2Csm.u8(1, 0))
+            val hid = start() + report(1)
+            val earlyHid = model == "MGU-55-BMW"
             val channel = Channel(identificationExchange = legacyBmwIdentification(model),
-                wifiReply = lateStatus + start() + report(1) + wifiCredentials("fixture-ap"))
+                afterGreetings = hid.takeIf { earlyHid },
+                wifiReply = lateStatus + (if (earlyHid) byteArrayOf() else hid) + wifiCredentials("fixture-ap"))
             val logs = mutableListOf<String>()
             val keys = mutableListOf<Int>()
             val startTime = channel.time
             val session = Iap2SenderSession(channel, logs::add, onEndpoint = {},
-                profile = HeadUnitProfiles.BMW_ID85, nanoTime = { channel.time }, onMediaKey = keys::add, verifyAccessory = ::fixtureProof)
+                profile = HeadUnitProfiles.BMW_ID85, pairedReceiver = paired, nanoTime = { channel.time },
+                onMediaKey = keys::add, verifyAccessory = ::fixtureProof)
             assertEquals("fixture-ap", session.run(10_000).ssid)
-            assertEquals(model, expectedDelayMs, (channel.time - startTime) / 1_000_000)
-            assertEquals(1, channel.sent.count { it == 0x5702 })
-            assertEquals(1, channel.sent.count { it == 0xea00 })
+            assertEquals(model, 100L, (channel.time - startTime) / 1_000_000)
+            val boxSequence = listOf(0xaa05, 0x4e0c, 0x4e0d, 0x4e0a, 0x4e09, 0x4e0b, 0x5702)
+            assertEquals(boxSequence, channel.sent.filter { it in boxSequence || it == 0xea00 || it == 0x4300 })
             channel.endWhenEmpty = true
             session.pumpIncomingForever()
-            assertTrue(logs.any { "0xea03 accepted=true allConfirmed=true" in it })
+            assertTrue(logs.any { "0xea03 accepted=false" in it })
             assertEquals(listOf(0xb5), keys)
         }
     }
@@ -549,6 +646,7 @@ class Iap2MediaBluetoothTest {
             val session = Iap2SenderSession(channel, {}, onEndpoint = endpoints::add,
                 profile = HeadUnitProfiles.BMW_ID85, nanoTime = { channel.time }, verifyAccessory = ::fixtureProof)
             assertEquals(if (early) "early" else null, session.run(10_000).ssid)
+            assertFalse(0x4300 in channel.sent)
             if (!early) channel.queue += wifiCredentials("late")
             channel.endWhenEmpty = true
             session.pumpIncomingForever()
@@ -590,6 +688,159 @@ class Iap2MediaBluetoothTest {
         channel.endWhenEmpty = true
         session.pumpIncomingForever()
         assertEquals(listOf(0x4c01, 0x4c04, 0x4c04, 0x4c04), channel.sent.filter { it in 0x4c00..0x4c05 })
+    }
+
+    @Test fun bluetoothCallStopCancelsUnwrittenStatusInAFullLinkWindow() {
+        for (stopCarriesAck in listOf(false, true)) callStopCancelsUnwrittenStatus(stopCarriesAck)
+    }
+
+    @Test fun bluetoothCallStopSpanningControlPacketsCancelsUnwrittenStatus() {
+        for (split in 1 until Iap2Csm.HEADER_BYTES) {
+            callStopCancelsUnwrittenStatus(stopCarriesAck = true, csmSplit = split)
+        }
+    }
+
+    @Test fun bluetoothCallStopInAPartialLinkPacketCancelsUnwrittenStatus() {
+        callStopCancelsUnwrittenStatus(stopCarriesAck = true, linkSplit = 8)
+    }
+
+    @Test fun bluetoothCallStopFinishesAStartedStatusBeforeSendingTheNextMessage() {
+        val link = Iap2LinkEngine(rfcommWriteFeedback = true, declaredWindow = 1)
+        val transport = RfcommTransport(java.io.Closeable {})
+        fun takeWire(): List<ByteArray> = buildList {
+            transport.writeOutput(link) { addAll(WifiIap2Framing.split(it)) }
+        }
+        fun sequence(packet: ByteArray) = packet[5].toInt() and 255
+        fun payload(packet: ByteArray) = packet.copyOfRange(Iap2LinkEngine.HEADER_BYTES, packet.size - 1)
+
+        link.start(0, passive = true)
+        val offer = Iap2LinkEngine.SynchronizationPayload(1, 24, 4000, 1000, 4, 1,
+            listOf(Iap2LinkEngine.SessionDescriptor(10, 0, 2))).encode()
+        link.feed(rfcommPacket(0x80, 40, 0, body = offer), 1)
+        val initialSequence = sequence(takeWire().single())
+        link.feed(rfcommPacket(0x40, 40, initialSequence), 2,
+            writtenSynAck = transport.confirmedSynchronizationAtRead(transport.synchronizationAtRead()))
+        assertEquals(Iap2LinkEngine.State.NORMAL, link.state)
+        takeWire()
+
+        val calls = Iap2StatusSubscriptions()
+        calls.authenticated()
+        assertTrue(calls.handle(Iap2Csm.Frame(0x4154, byteArrayOf())))
+        val report = Iap2Csm.encode(0x4155, Iap2Csm.string(0, "5550100") + Iap2Csm.u8(2, 2))
+        assertTrue(link.queueBulkControl(report, false, 0, calls.rfcommCallWriteGuard(), ordered = true,
+            rfcommStopMessageId = 0x4156))
+        link.flushBulkControl(3, 8)
+        val first = takeWire().single()
+        assertEquals(14, payload(first).size)
+        assertEquals(1, link.queuedControlPackets)
+
+        link.feed(rfcommPacket(0x40, 41, sequence(first), 10, Iap2Csm.encode(0x4156)), 4)
+        val stop = (link.pollEvent() as Iap2LinkEngine.Event.Control).bytes
+        assertTrue(calls.handle(Iap2Csm.Parser().offer(stop).single()))
+        link.discardUnstartedBulkControl()
+        val next = Iap2Csm.encode(0x4e09)
+        assertTrue(link.sendControl(next, 4, awaitAck = false))
+        link.flushBulkControl(4, 8)
+        val last = takeWire().single { it.size > Iap2LinkEngine.HEADER_BYTES }
+        assertArrayEquals(report, payload(first) + payload(last))
+        assertEquals((sequence(first) + 1) and 255, sequence(last))
+
+        link.feed(rfcommPacket(0x40, 41, sequence(last)), 5)
+        val nextPacket = takeWire().single()
+        assertArrayEquals(next, payload(nextPacket))
+        assertEquals((sequence(last) + 1) and 255, sequence(nextPacket))
+    }
+
+    private fun callStopCancelsUnwrittenStatus(stopCarriesAck: Boolean, csmSplit: Int = 0, linkSplit: Int = 0) {
+        val handshake = Channel()
+        val link = Iap2LinkEngine(rfcommHudWriteFeedback = true)
+        val wire = mutableListOf<ByteArray>()
+        val stop = Iap2Csm.encode(0x4156)
+        var negotiated = false
+        var read = 0
+        var initialSequence = 0
+        var lastSequence = 0
+        val channel = object : Iap2LinkChannel by handshake {
+            override fun sendControl(bytes: ByteArray, awaitAck: Boolean): Boolean =
+                if (negotiated) link.sendControl(bytes, handshake.time / 1_000_000, awaitAck)
+                else handshake.sendControl(bytes, awaitAck)
+
+            override fun queueGuardedControl(
+                bytes: ByteArray, canStart: () -> Boolean, hudMessageId: Int, ordered: Boolean,
+                commitStart: (() -> Boolean)?, onDiscarded: (() -> Unit)?, stopMessageId: Int,
+            ): Boolean = link.queueBulkControl(bytes, awaitAck = false, hudMessageId, canStart, commitStart,
+                onDiscarded = onDiscarded, ordered = ordered, rfcommStopMessageId = stopMessageId)
+
+            override fun flushGuardedControl(
+                allowHudStart: Boolean, discardUnstartedHud: Boolean, isStatusStopPending: (Int) -> Boolean,
+            ) {
+                if (!negotiated) return
+                link.discardUnstartedBulkControl(discardHud = discardUnstartedHud)
+                link.flushBulkControl(handshake.time / 1_000_000, 8, allowHudStart = allowHudStart,
+                    isRfcommStopPending = isStatusStopPending)
+                wire += WifiIap2Framing.split(link.takeOutput())
+            }
+
+            override fun recvControl(timeoutMillis: Long): ByteArray? {
+                if (!negotiated) return handshake.recvControl(timeoutMillis)
+                val stopPacket = rfcommPacket(0x40, 42, lastSequence, 10, stop)
+                val inbound = when (read++) {
+                    0 -> rfcommPacket(0x40, 41, initialSequence, 10,
+                        Iap2Csm.encode(0x4154) + Iap2Csm.encode(0x4c00))
+                    1 -> {
+                        assertEquals(2, link.queuedControlPackets)
+                        when {
+                            csmSplit != 0 -> rfcommPacket(0x40, 42, lastSequence, 10, stop.copyOf(csmSplit))
+                            linkSplit != 0 -> rfcommPacket(0x40, 41, lastSequence) + stopPacket.copyOf(linkSplit)
+                            stopCarriesAck -> stopPacket
+                            else -> rfcommPacket(0x40, 42, initialSequence, 10, stop)
+                        }
+                    }
+                    2 -> when {
+                        csmSplit != 0 -> rfcommPacket(0x40, 43, lastSequence, 10, stop.copyOfRange(csmSplit, stop.size))
+                        linkSplit != 0 -> stopPacket.copyOfRange(linkSplit, stopPacket.size)
+                        else -> rfcommPacket(0x40, 42, lastSequence)
+                    }
+                    else -> {
+                        handshake.open = false
+                        return null
+                    }
+                }
+                link.feed(inbound, handshake.time / 1_000_000)
+                wire += WifiIap2Framing.split(link.takeOutput())
+                handshake.time += 1_000_000
+                return (link.pollEvent() as? Iap2LinkEngine.Event.Control)?.bytes
+            }
+        }
+        val sender = Iap2SenderSession(channel, {}, profile = HeadUnitProfiles.WINPLAY,
+            nanoTime = { handshake.time }, verifyAccessory = ::fixtureProof)
+        sender.run(10_000)
+        link.start(0, passive = true)
+        val offer = Iap2LinkEngine.SynchronizationPayload(4, 65535, 4000, 1000, 4, 1,
+            listOf(Iap2LinkEngine.SessionDescriptor(10, 0, 2))).encode()
+        link.feed(rfcommPacket(0x80, 40, 0, body = offer), 1)
+        initialSequence = link.takeOutput()[5].toInt() and 255
+        link.feed(rfcommPacket(0x40, 40, initialSequence), 2)
+        link.takeOutput()
+        repeat(4) { assertTrue(link.sendControl(Iap2Csm.encode(0x4e09), 3, awaitAck = false)) }
+        lastSequence = WifiIap2Framing.split(link.takeOutput()).last()[5].toInt() and 255
+
+        negotiated = true
+        sender.pumpIncomingForever()
+
+        val data = wire.filter { it.size > Iap2LinkEngine.HEADER_BYTES && it[7].toInt() == 10 }
+        val parser = Iap2Csm.Parser()
+        val replies = data.flatMap { parser.offer(it.copyOfRange(Iap2LinkEngine.HEADER_BYTES, it.size - 1)) }
+        assertEquals(listOf(0x4c01), replies.map { it.messageId })
+        assertEquals((lastSequence + 1) and 255, data.first()[5].toInt() and 255)
+    }
+
+    private fun rfcommPacket(control: Int, sequence: Int, ack: Int, session: Int = 0, body: ByteArray = byteArrayOf()): ByteArray {
+        val size = Iap2LinkEngine.HEADER_BYTES + if (body.isEmpty()) 0 else body.size + 1
+        val header = byteArrayOf(0xff.toByte(), 0x5a, (size shr 8).toByte(), size.toByte(), control.toByte(),
+            sequence.toByte(), ack.toByte(), session.toByte(), 0)
+        header[8] = (-header.sumOf { it.toInt() and 255 }).toByte()
+        return if (body.isEmpty()) header else header + body + (-body.sumOf { it.toInt() and 255 }).toByte()
     }
 
     @Test fun bluetoothEarlyCommunicationsSubscriptionUsesTheSharedFilteredReply() {

@@ -39,7 +39,7 @@ object RustCoreBridge {
         fun onState(state: String, detail: String)
 
         fun verifyMfiSap(certificate: ByteArray, transcript: ByteArray, signature: ByteArray): Boolean =
-            io.github.hypercar.iap2.Mfi3AccessoryVerifier.verifySap(certificate, transcript, signature)
+            io.github.hypercar.iap2.Mfi3AccessoryVerifier.verifySap(certificate, transcript, signature, ::onLog)
 
         fun onLog(line: String)
         fun onCarWithReopen(attempt: Long, startup: Boolean) {}
@@ -57,6 +57,9 @@ object RustCoreBridge {
         fun onReceiverUi(kind: String, payload: String) {}
         /** Consumer media usage, or a CarConsoleKey event when the projected source is the local UI. */
         fun onMediaKey(usage: Int) {}
+        fun prepareMediaKey(usage: Int): () -> Unit = { onMediaKey(usage) }
+        /** Called at native receipt, before the input queue; running the result delivers it later. */
+        fun prepareMediaKeyInput(usage: Int): Runnable = prepareMediaKey(usage).let { action -> Runnable { action() } }
         fun onReceiverAudioTake(taken: Boolean) {}
         /** Voice button routed to the phone assistant only for the self-rendered source. */
         fun onVoiceAssistant() {}
@@ -175,6 +178,15 @@ object RustCoreBridge {
 
     external fun nativeStartYadeaSource(configJson: String, owner: Long, width: Int, height: Int, fps: Int,
                                         confirmed: Boolean, listener: YadeaSourceListener): Boolean
+    external fun nativePackNv21(
+        y: java.nio.ByteBuffer, yBase: Int,
+        u: java.nio.ByteBuffer, uBase: Int,
+        v: java.nio.ByteBuffer, vBase: Int,
+        left: Int, top: Int, width: Int, height: Int,
+        yRowStride: Int, yPixelStride: Int,
+        uRowStride: Int, uPixelStride: Int,
+        vRowStride: Int, vPixelStride: Int,
+    ): ByteArray?
     external fun nativeYadeaTouch(owner: Long, action: Int, x: Int, y: Int): Boolean
     external fun nativeYadeaRequestKeyFrame(owner: Long)
 
@@ -241,6 +253,7 @@ object RustCoreBridge {
     external fun nativeTakeCallAudioResult(token: Long, attempt: Long): Int
     external fun nativePushNavigationAudioPcm(pcm: ShortArray, rate: Int, channels: Int)
     external fun nativeStopNavigationAudio()
+    external fun nativeResetNavigationAudio()
 
     /** Rust 侧是否在运行（诊断）。 */
     external fun nativeIsRunning(): Boolean
