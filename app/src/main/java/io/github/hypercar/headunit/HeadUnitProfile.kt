@@ -290,6 +290,13 @@ object HeadUnitProfiles {
     /** Experimental M752BT profile: preserve the generic protocol and retain normal Bluetooth profiles. */
     val JIUYIN_M752 = GENERIC.copy(
         id = JIUYIN_M752_ID,
+        translations = mapOf("en" to HeadUnitTranslation(
+            label = "Jiuyin M752 (experimental inbound mode)",
+            model = "M752BT (Bluetooth device name; hardware model unconfirmed)",
+            notes = "Based on original iPhone captures: register the CAFE listener, CarPlay Discovery and CarPlay Phone services before discovery. Allow a manually selected target to request discoverability before pairing. The head unit opens the iAP2 channel and initiates DETECT/SYN. Disable app-initiated SDP/RFCOMM dialing while retaining system Bluetooth, HFP/A2DP, authentication and diagnostics. Includes upstream 671 listener recovery, bonded-device reconnect and enhanced discovery authorization. Android over-the-air advertising and vehicle compatibility still require testing.",
+            brandName = "Jiuyin",
+            pairingHint = "Save the target M752BT MAC address and start HyperCar. Wait for the CAFE, Discovery and Phone services to register. Open Apple CarPlay on the head unit. Follow normal system pairing prompts on the first connection. For an existing bond, keep Bluetooth and Wi-Fi enabled and wait for automatic reconnection. If needed, connect manually in system Bluetooth settings. Do not delete the bond each time.",
+        )),
         label = "九音 M752（原厂入站实验）",
         model = "M752BT（蓝牙设备名，硬件型号待确认）",
         notes = "依据 iPhone 原厂实测：先注册 cafe 主监听、CarPlay Discovery、CarPlay Phone；允许手动目标在配对前请求可发现窗口；由九音打开 iAP2 子通道并发 DETECT/SYN。关闭应用主动 SDP/RFCOMM 拨号，保留系统蓝牙、HFP/A2DP、认证和五阶段诊断；融合官方 671 的监听恢复、已配对目标回连和增强发现授权。Android 空口发布与实机兼容仍待验证。",
