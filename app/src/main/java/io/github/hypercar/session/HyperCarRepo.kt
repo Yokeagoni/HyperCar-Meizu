@@ -530,7 +530,11 @@ object HyperCarRepo {
     internal fun recordLiveCarAcl(address: String, connected: Boolean, observedAt: Long) {
         if (observingBluetoothState) connectionDiagnostics.recordLiveAcl(address, connected, observedAt)
         // This path precedes AutoStart's early return for auto-connect disabled.
-        if (sessionLive.get()) iap2?.noteJiuyinAcl(address, connected, observedAt)
+        if (sessionLive.get()) {
+            iap2?.noteJiuyinAcl(address, connected, observedAt)
+            if (headUnitProfile.jiuyinDiagnostics && address.equals(sessionTargetCar(), ignoreCase = true))
+                ReconnectDiscoverability.wakeFromAcl()
+        }
     }
 
     private fun observeBluetoothState(context: Context) {
@@ -543,6 +547,29 @@ object HyperCarRepo {
                     cachedHotspotAcl.disconnected()
                     activeEndpointInbox.get()?.second?.signalStateChanged()
                 }
+                // A bond transition is independent of the ACL edge (the first ACL can arrive
+                // before SSP completes). Wake the bounded Jiuyin watcher, never start pairing here.
+                if (sessionLive.get() && headUnitProfile.jiuyinDiagnostics) {
+                    when (intent.action) {
+                        BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                            val peer = runCatching {
+                                intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)?.address
+                            }.getOrNull()
+                            if (peer != null && peer.equals(sessionTargetCar(), ignoreCase = true)) {
+                                val before = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, -1)
+                                val after = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)
+                                jy(1, "TARGET_BOND", "previous=$before current=$after; ordinary_bluetooth_not_carplay")
+                                ReconnectDiscoverability.wakeFromAcl()
+                            }
+                        }
+                        BluetoothAdapter.ACTION_SCAN_MODE_CHANGED -> {
+                            val before = intent.getIntExtra(BluetoothAdapter.EXTRA_PREVIOUS_SCAN_MODE, -1)
+                            val after = intent.getIntExtra(BluetoothAdapter.EXTRA_SCAN_MODE, -1)
+                            jy(1, "SCAN_MODE_CHANGED", "previous=$before current=$after; local_state_only")
+                            ReconnectDiscoverability.wakeFromAcl()
+                        }
+                    }
+                }
                 // Observe only; never connect/disconnect these profiles from the diagnostic receiver.
                 val kind = when (intent.action) {
                     android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> "HFP"
@@ -552,7 +579,13 @@ object HyperCarRepo {
                 if (kind != null && sessionLive.get()) {
                     val peer = runCatching { intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)?.address }.getOrNull()
                     val state = intent.getIntExtra(android.bluetooth.BluetoothProfile.EXTRA_STATE, -1)
-                    if (peer != null && state in 0..3) iap2?.noteJiuyinProfile(peer, kind, state, SystemClock.elapsedRealtime())
+                    if (peer != null && state in 0..3) {
+                        iap2?.noteJiuyinProfile(peer, kind, state, SystemClock.elapsedRealtime())
+                        if (kind == "HFP" && headUnitProfile.jiuyinDiagnostics &&
+                            peer.equals(sessionTargetCar(), ignoreCase = true)) {
+                            ReconnectDiscoverability.wakeFromAcl()
+                        }
+                    }
                 }
             }
         }
@@ -560,6 +593,8 @@ object HyperCarRepo {
             val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply {
                 addAction(android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
                 addAction(android.bluetooth.BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+                addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+                addAction(BluetoothAdapter.ACTION_SCAN_MODE_CHANGED)
             }
             ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         }.isSuccess
@@ -3129,6 +3164,13 @@ object HyperCarRepo {
                     immediatePreparation = manual,
                     systemPrompt = systemPrompt,
                     suppressManualWindow = suppressManualWindow,
+                    jiuyinSnapshot = if (p.jiuyinDiagnostics && manual) ({
+                        if (discoveryScopeCurrent() && !sessionStarted() &&
+                            io.github.hypercar.bluetooth.JiuyinDiscoveryPreparation.key(
+                                true, SettingsStore.targetCarMac, true, true) != null)
+                            coordinator.jiuyinDiscoverySnapshot()
+                        else null
+                    }) else null,
                     onForegroundUnavailable = { mayOfferDiscovery.set(true) },
                     onAclForegroundUnavailable = { aclOffer.set(pickedAcl) },
                     takeAclPreparationKey = take@{

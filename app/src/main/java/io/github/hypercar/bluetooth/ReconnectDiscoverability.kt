@@ -169,6 +169,13 @@ internal class ReconnectDiscoverabilityPolicy(
     @Synchronized
     fun discoverableWindowOpen(): Boolean = windowOpen
 
+    /** Dedicated Jiuyin event policy owns its own finite request budget. */
+    @Synchronized
+    fun claimJiuyinWindow(): Boolean {
+        if (sessionClaimed || windowOpen) return false
+        return accept()
+    }
+
     private fun accept(alreadyOpen: Boolean = false): Boolean {
         attempted = true
         windowOpen = !alreadyOpen
@@ -185,8 +192,8 @@ internal class ReconnectDiscoverabilityPolicy(
 }
 
 /** An attempt may open more than one window, but shares the same renewal allowance. */
-internal class DiscoverabilityRenewalBudget {
-    private var remaining = DISCOVERABLE_RENEW_LIMIT
+internal class DiscoverabilityRenewalBudget(limit: Int = DISCOVERABLE_RENEW_LIMIT) {
+    private var remaining = limit
 
     fun hasRemaining(): Boolean = remaining > 0
 
@@ -387,10 +394,15 @@ internal object ReconnectDiscoverability {
         suppressManualWindow: Boolean = false,
         onForegroundUnavailable: () -> Unit = {},
         onAclForegroundUnavailable: () -> Unit = {},
+        jiuyinSnapshot: (() -> JiuyinDiscoveryWindowPolicy.Snapshot?)? = null,
     ) {
         val watchJob = currentCoroutineContext().job
         val policy = ReconnectDiscoverabilityPolicy(immediatePreparation, suppressManualWindow)
-        val renewalBudget = DiscoverabilityRenewalBudget()
+        val jiuyinPolicy = jiuyinSnapshot?.let { JiuyinDiscoveryWindowPolicy(suppressInitial = suppressManualWindow) }
+        // Same watchdog and shared reservation; Jiuyin gets at most one renewal across
+        // its three event-driven requests, not indefinite discoverability.
+        val renewalBudget = DiscoverabilityRenewalBudget(if (jiuyinPolicy != null) 1 else DISCOVERABLE_RENEW_LIMIT)
+        var jiuyinPromptUsed = false
         var lastDecision: String? = null
         fun logDecision(state: String) {
             if (lastDecision == state) return
@@ -416,7 +428,7 @@ internal object ReconnectDiscoverability {
                 val preparation = preparationKey()
                 val windowAlreadyOpen = phase == DiscoverabilityReservation.Phase.STARTED
                 // The ACL edge also authorizes a user-confirmed window when shell access is unavailable.
-                val aclPreparation = if (!windowAlreadyOpen)
+                val aclPreparation = if (!windowAlreadyOpen && jiuyinPolicy == null)
                     takeAclPreparationKey()?.takeIf(aclPreparationStillValid) else null
                 val fromAcl = aclPreparation != null
                 fun readyForWindow(): Boolean = when {
@@ -425,13 +437,28 @@ internal object ReconnectDiscoverability {
                     else -> preparationKey() == null && servicesReady() && networkKey() == network
                 }
                 fun canStart(): Boolean = watchJob.isActive && activePolicy === policy &&
-                    !sessionStarted() && readyForWindow()
+                    !sessionStarted() && readyForWindow() &&
+                    (jiuyinPolicy == null || jiuyinSnapshot?.invoke()?.mayOpen() == true)
                 val ready = servicesReady()
-                val shouldAttempt = policy.shouldAttempt(true, network, ready, false,
-                    SystemClock.elapsedRealtime(), preparation, windowAlreadyOpen, aclPreparation)
+                val now = SystemClock.elapsedRealtime()
+                val jiuyinObserved = jiuyinSnapshot?.invoke()
+                val jiuyinDecision = jiuyinPolicy?.evaluate(now, jiuyinObserved,
+                    prepared = preparation != null, leaseOpen = windowAlreadyOpen,
+                    routeAvailable = shizukuReady || (systemPrompt != null && !jiuyinPromptUsed))
+                val shouldAttempt = if (jiuyinDecision != null) {
+                    jiuyinDecision.state == JiuyinDiscoveryWindowPolicy.State.REQUEST && policy.claimJiuyinWindow()
+                } else policy.shouldAttempt(true, network, ready, false,
+                    now, preparation, windowAlreadyOpen, aclPreparation)
                 logDecision("lease=${phase.name.lowercase()} policy_attempt=$shouldAttempt manual=$immediatePreparation " +
                     "manual_suppressed=$suppressManualWindow shell_ready=$shizukuReady system_prompt=${systemPrompt != null} " +
-                    "wifi_bound=${network != null} services_ready=$ready target_ready=${preparation != null} acl_ready=$fromAcl")
+                    "wifi_bound=${network != null} services_ready=$ready target_ready=${preparation != null} acl_ready=$fromAcl" +
+                    if (jiuyinDecision == null) "" else
+                        " JY_DISCOVERY_V2 state=${jiuyinDecision.state} trigger=${jiuyinDecision.trigger} " +
+                        "requests=${jiuyinDecision.requests}/3 local_ready=${jiuyinObserved?.ready} " +
+                        "listener_revision=${jiuyinObserved?.listenerRevision} bond=${jiuyinObserved?.bondState} " +
+                        "acl=${jiuyinObserved?.aclConnected} acl_cycle=${jiuyinObserved?.aclCycle} " +
+                        "scan_mode=${jiuyinObserved?.scanMode} discovering=${jiuyinObserved?.discovering} " +
+                        "JY_RECOGNITION=${jiuyinDecision.recognition} peer_sdp_eir=unverified")
                 if (shouldAttempt) {
                     if (!reservation.acquire()) {
                         policy.noteWindowClosed(staleAclBeforeStart = fromAcl && !windowOpenAtManualClick())
@@ -439,17 +466,23 @@ internal object ReconnectDiscoverability {
                         continue
                     }
                     var handedOff = false
-                        val requestIssued = AtomicBoolean(false)
+                    val requestIssued = AtomicBoolean(false)
                     try {
                         when (discoverabilityRoute(shizukuReady, immediatePreparation,
                                 preparation != null, systemPrompt != null, fromAcl)) {
                             DiscoverabilityRoute.SKIP -> {
+                                jiuyinPolicy?.consume(now)
                                 log("BT-DISCOVERY: attempt=$attempt 未开窗，Shizuku 未就绪且无前台确认入口 acl=$fromAcl")
                                 if (fromAcl && canStart()) onAclForegroundUnavailable()
                                 onForegroundUnavailable()
                                 continue
                             }
                             DiscoverabilityRoute.SYSTEM_CONFIRMATION -> {
+                                if (jiuyinPolicy != null) {
+                                    if (!canStart()) continue
+                                    jiuyinPolicy.consume(SystemClock.elapsedRealtime())
+                                    jiuyinPromptUsed = true
+                                }
                                 handedOff = true
                                 val seconds = confirmReservedWindow(checkNotNull(systemPrompt),
                                     { !ShizukuTools.isReady && canStart() }, log, {
@@ -470,15 +503,18 @@ internal object ReconnectDiscoverability {
                         currentCoroutineContext().ensureActive()
                         // Binding can take seconds. A stale ACL must not retire the watch for new edges.
                         if (!canStart()) {
-                            if (fromAcl) continue
+                            if (fromAcl || jiuyinPolicy != null) continue
                             return
                         }
                         if (!SpikeShell.isConnected()) {
+                            jiuyinPolicy?.consume(SystemClock.elapsedRealtime())
                             log("BT-DISCOVERY: shell 绑定未完成：$bind")
                             if (fromAcl && canStart()) onAclForegroundUnavailable()
-                            if (fromAcl) continue
+                            if (fromAcl || jiuyinPolicy != null) continue
                             return
                         }
+                        // A system window may have appeared while binding. canStart above
+                        // rechecks the actual adapter and does not consume that observation.
                         val token = UUID.randomUUID().toString()
                         val owner = Binder()
                         // 窗口跟自己的 30 秒走，不跟这次连接协程。手动重试取消 watch 时，已经开着的窗口留着，不再开第二扇。
@@ -501,17 +537,23 @@ internal object ReconnectDiscoverability {
                                             immediatePreparation && preparation != null -> "手动启动，${source}就绪即开"
                                             else -> "${source}就绪后"
                                         }
-                                        log("BT-DISCOVERY: $trigger：$result")
+                                        log("BT-DISCOVERY: $trigger：$result" +
+                                            (jiuyinDecision?.let { " JY_DISCOVERY_V2 trigger=${it.trigger}" } ?: ""))
                                         val opened = result.startsWith("OK")
                                         if (opened) reservation.start()
                                         else if (fromAcl && canStart()) onAclForegroundUnavailable()
                                         opened
                                     },
                                     keepOpen = {
-                                        discoverableStillUseful() && (aclPreparation == null || aclWindowStillCurrent(aclPreparation))
+                                        discoverableStillUseful() && (aclPreparation == null || aclWindowStillCurrent(aclPreparation)) &&
+                                            (jiuyinPolicy == null || (watchJob.isActive && activePolicy === policy &&
+                                                !sessionStarted() && jiuyinSnapshot?.invoke()?.mayMaintain() == true))
                                     },
                                     renew = if (fromAcl || preparation != null || network != null) ({
-                                        if (!watchJob.isActive || activePolicy !== policy || sessionStarted()) false
+                                        if (!watchJob.isActive || activePolicy !== policy || sessionStarted() ||
+                                            (jiuyinPolicy != null && jiuyinSnapshot?.invoke()?.let {
+                                                it.mayMaintain() && it.discovering == false && it.bondState != 11
+                                            } != true)) false
                                         else {
                                             val result = SpikeShell.renewBluetoothDiscoverable(token)
                                             log("BT-DISCOVERY: attempt=$attempt 续租：$result")
@@ -530,6 +572,7 @@ internal object ReconnectDiscoverability {
                         }
                         handedOff = true
                         window.join()
+                        if (requestIssued.get()) jiuyinPolicy?.consume(SystemClock.elapsedRealtime())
                     } finally {
                         if (!handedOff) reservation.release()
                         // 窗已关，或这轮没能开成。进度据此停止把空窗写成交棒完成。

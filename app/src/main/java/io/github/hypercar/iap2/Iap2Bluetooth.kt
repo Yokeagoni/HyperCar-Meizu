@@ -81,6 +81,7 @@ class Iap2Bluetooth internal constructor(
     private val markerProfileId = if (jiuyin) profile.id else profileId
     private val jiuyinConnectionEdge = AtomicReference<Pair<String, Long>?>(null)
     private val jiuyinAclCycle = AtomicReference<JiuyinAclCycle?>(null)
+    private val jiuyinHfpConnected = AtomicReference<Pair<String, Long>?>(null)
     private fun jiuyinAclFor(peer: String?): JiuyinAclCycle? =
         jiuyinAclCycle.get()?.takeIf { it.peer.equals(peer, true) }
     @Volatile private var jiuyinDiscoveryState = "not_started"
@@ -90,12 +91,23 @@ class Iap2Bluetooth internal constructor(
         if (!jiuyin || !peer.equals(targetProvider(), ignoreCase = true)) return
         val acl = jiuyinAclCycle.updateAndGet { old -> JiuyinAclCycle.observe(old, peer, connected, observedAt) }
         if (connected) noteJiuyinConnectionEdge(peer, observedAt)
+        else jiuyinHfpConnected.set(null)
         jy(1, "TARGET_ACL", "peer=$peer connected=$connected acl_cycle=${acl?.cycle} elapsed_realtime_ms=$observedAt; ordinary_bluetooth_not_carplay")
     }
 
     internal fun noteJiuyinProfile(peer: String, kind: String, state: Int, observedAt: Long) {
         if (!jiuyin || !peer.equals(targetProvider(), ignoreCase = true)) return
         if (state == android.bluetooth.BluetoothProfile.STATE_CONNECTED) noteJiuyinConnectionEdge(peer, observedAt)
+        if (kind == "HFP") {
+            if (state == android.bluetooth.BluetoothProfile.STATE_CONNECTED) {
+                jiuyinHfpConnected.updateAndGet { old ->
+                    if (old != null && old.first.equals(peer, true)) old else peer to observedAt
+                }
+                jy(1, "HFP_SYSTEM_IDENTITY", "manufacturer=${android.os.Build.MANUFACTURER} model=${android.os.Build.MODEL}; local_build_only actual_AT_and_peer_decision_require_HCI")
+            } else if (state == android.bluetooth.BluetoothProfile.STATE_DISCONNECTED) {
+                jiuyinHfpConnected.set(null)
+            }
+        }
         jy(1, "TARGET_PROFILE", "peer=$peer profile=$kind state=$state elapsed_realtime_ms=$observedAt; ordinary_bluetooth_not_carplay")
     }
 
@@ -379,6 +391,36 @@ class Iap2Bluetooth internal constructor(
             isListening, carPlayMarkers[CarPlayBluetoothMarker.Service.DISCOVERY]?.isRegistered == true,
             carPlayMarkers[CarPlayBluetoothMarker.Service.PHONE]?.isRegistered == true)
     }
+    /** Read-only state; the revision changes even if all services recover between polls. */
+    @SuppressLint("MissingPermission")
+    internal fun jiuyinDiscoverySnapshot(): io.github.hypercar.bluetooth.JiuyinDiscoveryWindowPolicy.Snapshot? {
+        val target = targetProvider() ?: return null
+        if (!jiuyin || !android.bluetooth.BluetoothAdapter.checkBluetoothAddress(target.uppercase(java.util.Locale.ROOT)))
+            return null
+        val adapter = adapterOrNull()
+        val acl = jiuyinAclFor(target)
+        val local = synchronized(markerLock) {
+            val worker = acceptWorker
+            val discovery = carPlayMarkers[CarPlayBluetoothMarker.Service.DISCOVERY]
+            val phone = carPlayMarkers[CarPlayBluetoothMarker.Service.PHONE]
+            val revision = "$bluetoothId:${worker?.generation}:${worker?.listener?.diagnostics?.registrations}:" +
+                "${discovery?.registrationDiagnostics?.registrations}:${phone?.registrationDiagnostics?.registrations}"
+            jiuyinDiscoveryReady to revision
+        }
+        return io.github.hypercar.bluetooth.JiuyinDiscoveryWindowPolicy.Snapshot(
+            ready = local.first,
+            listenerRevision = local.second,
+            bondState = runCatching { adapter?.takeIf { it.isEnabled }?.getRemoteDevice(target.uppercase(java.util.Locale.ROOT))?.bondState }.getOrNull(),
+            aclConnected = acl?.connected,
+            aclCycle = acl?.cycle,
+            scanMode = runCatching { adapter?.scanMode }.getOrNull(),
+            discovering = runCatching { adapter?.isDiscovering }.getOrNull(),
+            hfpConnectedAt = jiuyinHfpConnected.get()?.takeIf {
+                it.first.equals(target, true) && acl?.connected == true
+            }?.second,
+        )
+    }
+
     val rfcommAccepting: Boolean get() = acceptWorker?.let {
         it.listener.isRegistered && it.thread.isAlive && sessions.inboundTicket() != null
     } == true

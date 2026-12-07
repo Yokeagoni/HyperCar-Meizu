@@ -192,6 +192,7 @@ class Iap2Coordinator(
     val isSessionActive: Boolean get() = bluetooth?.isSessionActive == true
     val isListening: Boolean get() = bluetooth?.isListening == true
     internal val jiuyinDiscoveryReady: Boolean get() = bluetooth?.jiuyinDiscoveryReady == true
+    internal fun jiuyinDiscoverySnapshot() = bluetooth?.jiuyinDiscoverySnapshot()
     val rfcommAccepting: Boolean get() = bluetooth?.rfcommAccepting == true
 
     /** 本次启动以来成功建过几轮 iAP2 会话（0 = 车机一次都没连进来）。 */

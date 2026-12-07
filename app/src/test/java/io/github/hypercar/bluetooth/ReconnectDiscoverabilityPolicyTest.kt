@@ -145,6 +145,17 @@ class ReconnectDiscoverabilityPolicyTest {
         assertEquals(DiscoverabilityRoute.SKIP, discoverabilityRoute(false, false, false, false, fromAcl = true))
     }
 
+    @Test fun dedicatedJiuyinClaimStillUsesSharedWindowOwnership() {
+        val p = ReconnectDiscoverabilityPolicy(immediatePreparation = true)
+        assertTrue(p.claimJiuyinWindow())
+        assertFalse(p.claimJiuyinWindow())
+        p.noteWindowClosed()
+        assertTrue(p.claimJiuyinWindow())
+        p.noteWindowClosed()
+        assertFalse(p.shouldAttempt(true, null, false, true, 10_000))
+        assertFalse(p.claimJiuyinWindow())
+    }
+
     @Test fun manualStartOpensOnFirstReadyCheckForEveryProfileAndDoesNotRearm() {
         for (profile in HeadUnitProfiles.builtin) {
             val p = ReconnectDiscoverabilityPolicy(immediatePreparation = true)
