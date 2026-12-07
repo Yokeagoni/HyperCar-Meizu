@@ -48,6 +48,30 @@ class HeadUnitTextTest {
         }
     }
 
+    @Test fun jiuyinBuiltinLocalizationSurvivesOmittedFieldsAndJsonRoundTrip() {
+        val builtin = HeadUnitProfiles.JIUYIN_M752
+        val inherited = RemoteProfiles.parse("""[{"id":"${builtin.id}"}]""").single()
+        val roundTrip = RemoteProfiles.parse(RemoteProfiles.encode(listOf(builtin))).single()
+        assertEquals(builtin, inherited)
+        assertEquals(builtin, roundTrip)
+        for (profile in listOf(builtin, inherited, roundTrip)) {
+            val en = profile.displayText(english)
+            assertEquals("Jiuyin", en.brandName)
+            assertTrue(en.label.contains("M752"))
+            assertTrue(en.pairingHint.orEmpty().contains("automatic reconnection"))
+            assertFalse(listOf(en.label, en.model, en.notes, en.brandName,
+                en.pairingHint.orEmpty()).any(chinese::containsMatchIn))
+            assertEquals(builtin.label, profile.displayText(simplifiedChinese).label)
+            assertEquals(builtin.pairingHint, profile.displayText(simplifiedChinese).pairingHint)
+        }
+    }
+
+    @Test fun jiuyinResourceTranslationDoesNotMaskCustomizedSourceText() {
+        val edited = HeadUnitProfiles.JIUYIN_M752.copy(label = "Custom M752", notes = "Custom notes")
+        assertEquals("Custom M752", edited.displayText(english).label)
+        assertEquals("Custom notes", edited.displayText(english).notes)
+    }
+
     @Test fun englishMetadataSurvivesExportAndSearchReturnsTheOriginalProfile() {
         val raw = """[{"id":"local_unit","label":"示例","brandName":"当地品牌","notes":"说明","pairingHint":"",
             "translations":{"en":{"label":"Example","brandName":"Local brand","vehicleModels":["Example GT"]}}}]"""

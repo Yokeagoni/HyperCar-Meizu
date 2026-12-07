@@ -93,4 +93,9 @@
     <string name="profile_legacy_idrive_hint">For the first connection, select this device as your CarPlay phone in iDrive and confirm on the head unit.</string>
     <string name="profile_legacy_carplay_hint">For the first connection, select this phone as the CarPlay device on the head unit and confirm if prompted.</string>
     <string name="profile_legacy_wildlander_notes">For the 2023 Wildlander with a Hangsheng head unit. Uses the generic connection sequence and pauses empty media library updates to investigate disconnections.</string>
+    <string name="profile_jiuyin_m752_label">Jiuyin M752 (experimental inbound mode)</string>
+    <string name="profile_jiuyin_m752_model">M752BT (Bluetooth device name; hardware model unconfirmed)</string>
+    <string name="profile_jiuyin_m752_notes">Based on original iPhone captures: register the CAFE listener, CarPlay Discovery and CarPlay Phone services before discovery. Allow a manually selected target to request discoverability before pairing. The head unit opens the iAP2 channel and initiates DETECT/SYN. Disable app-initiated SDP/RFCOMM dialing while retaining system Bluetooth, HFP/A2DP, authentication and diagnostics. Includes upstream 671 listener recovery, bonded-device reconnect and enhanced discovery authorization. Android over-the-air advertising and vehicle compatibility still require testing.</string>
+    <string name="profile_jiuyin_m752_brand_name">Jiuyin</string>
+    <string name="profile_jiuyin_m752_pairing_hint">Save the target M752BT MAC address and start HyperCar. Wait for the CAFE, Discovery and Phone services to register. Open Apple CarPlay on the head unit. Follow normal system pairing prompts on the first connection. For an existing bond, keep Bluetooth and Wi-Fi enabled and wait for automatic reconnection. If needed, connect manually in system Bluetooth settings. Do not delete the bond each time.</string>
 </resources>
