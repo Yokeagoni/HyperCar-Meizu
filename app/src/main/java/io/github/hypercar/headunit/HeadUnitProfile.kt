@@ -257,15 +257,15 @@ object HeadUnitProfiles {
     /** Experimental M752BT profile: preserve the generic protocol and retain normal Bluetooth profiles. */
     val JIUYIN_M752 = GENERIC.copy(
         id = JIUYIN_M752_ID,
-        label = "九音 M752（发现优先实验）",
+        label = "九音 M752（原厂入站实验）",
         model = "M752BT（蓝牙设备名，硬件型号待确认）",
-        notes = "实验档案：未配对时主监听与PHONE标记均注册后即可请求30秒经典可发现窗口（保留系统状态）；按九音教程由手机手动连接蓝牙，先静默监听90秒，之后每30秒查询标准 iAP2 与 iphone 候选 UUID；候选每个真实 ACL 连接周期最多一次、每个会话目标最多两次，主动发送 iAP2 Detect/SYN，须先确认 iAP2 链路。保留 HFP/A2DP 与五阶段日志，未实车验证。",
+        notes = "依据 iPhone 原厂实测：先注册 cafe 主监听、CarPlay Discovery、CarPlay Phone；允许手动目标在配对前请求可发现窗口；由九音打开 iAP2 子通道并发 DETECT/SYN。关闭应用主动 SDP/RFCOMM 拨号，保留系统蓝牙、HFP/A2DP、认证和五阶段诊断。Android 空口发布与实机兼容仍待验证。",
         verified = false,
         dropProfilesBeforeIap2 = false,
-        allowOutboundIap2 = true,
+        allowOutboundIap2 = false,
         listing = HeadUnitListing(category = HeadUnitCategory.MOTORCYCLE, brandId = "jiuyin",
             brandName = "九音", aliases = listOf("M752BT", "M752", "九音2K")),
-        pairingHint = "车机进入 Apple CarPlay；手动保存 M752BT 的 MAC（无需先配对）并启动 HyperCar 等待主监听和PHONE标记注册；若出现可发现确认请按提示允许，再从手机系统蓝牙手动连接九音；不要关闭 Wi-Fi。配对后保持等待，若系统弹出正常连接确认则按提示操作。",
+        pairingHint = "先保存目标 M752BT MAC 并启动 HyperCar，等待 cafe、Discovery、Phone 服务注册。车机进入 Apple CarPlay；首次连接按系统提示正常配对，已有配对记录时保持蓝牙和 Wi-Fi 开启，优先等待车机自动回连；无回连时可手动点击系统蓝牙连接。无需每轮删除配对。",
     )
 
     /** WinPlay（Windows 上的 AirPlay 接收端，联调/盒子用）。 */

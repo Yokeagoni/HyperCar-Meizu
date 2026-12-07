@@ -77,6 +77,8 @@ class Iap2Bluetooth internal constructor(
 ) {
     private val profileId = profile.protocolProfileId
     private val jiuyin = profile.jiuyinDiagnostics
+    // Jiuyin uses generic protocol semantics, but its discovery identity is not generic.
+    private val markerProfileId = if (jiuyin) profile.id else profileId
     private val jiuyinConnectionEdge = AtomicReference<Pair<String, Long>?>(null)
     private val jiuyinAclCycle = AtomicReference<JiuyinAclCycle?>(null)
     private fun jiuyinAclFor(peer: String?): JiuyinAclCycle? =
@@ -374,7 +376,8 @@ class Iap2Bluetooth internal constructor(
     /** Local registration only: neither EIR reception nor remote SDP matching is proven. */
     internal val jiuyinDiscoveryReady: Boolean get() = synchronized(markerLock) {
         jiuyin && markerEnabled && io.github.hypercar.bluetooth.JiuyinDiscoveryPreparation.ready(
-            isListening, carPlayMarkers[CarPlayBluetoothMarker.Service.PHONE]?.isRegistered == true)
+            isListening, carPlayMarkers[CarPlayBluetoothMarker.Service.DISCOVERY]?.isRegistered == true,
+            carPlayMarkers[CarPlayBluetoothMarker.Service.PHONE]?.isRegistered == true)
     }
     val rfcommAccepting: Boolean get() = acceptWorker?.let {
         it.listener.isRegistered && it.thread.isAlive && sessions.inboundTicket() != null
@@ -394,12 +397,12 @@ class Iap2Bluetooth internal constructor(
     private fun startMarkerWhenListening(epoch: Long): Unit = synchronized(markerLock) {
         if (generation.get() != epoch || !markerEnabled) return
         if (!isListening) {
-            if (CarPlayBluetoothMarker.usesDiscoveryMarker(profileId)) closeMarkers()
+            if (CarPlayBluetoothMarker.usesDiscoveryMarker(markerProfileId)) closeMarkers()
             return
         }
         val adapter = adapterOrNull() ?: return
         val worker = acceptWorker ?: return
-        val required = CarPlayBluetoothMarker.registrationPrefix(CarPlayBluetoothMarker.forProfile(profileId)) {
+        val required = CarPlayBluetoothMarker.registrationPrefix(CarPlayBluetoothMarker.forProfile(markerProfileId)) {
             carPlayMarkers[it]?.registrationDiagnostics
         }
         for (service in required) {
@@ -415,7 +418,7 @@ class Iap2Bluetooth internal constructor(
                     log("$message bluetooth_id=$bluetoothId generation=$epoch")
                     if (jiuyin) {
                         jy(1, "MARKER", message)
-                        jy(1, "LOCAL_DISCOVERY_READINESS", "primary_and_phone_marker=$jiuyinDiscoveryReady " +
+                        jy(1, "LOCAL_DISCOVERY_READINESS", "primary_discovery_phone=$jiuyinDiscoveryReady " +
                             "scan_mode=${runCatching { adapter.scanMode }.getOrNull()} " +
                             "sdp_profile_attributes=unknown peer_recognition=unknown; local_registration_only")
                     }
@@ -460,10 +463,10 @@ class Iap2Bluetooth internal constructor(
         running = true
         val myGeneration = generation.incrementAndGet()
         val target = targetProvider()
-        if (jiuyin) jy(1, "LOCAL_ADAPTER", "generation=$myGeneration target_selected=${!target.isNullOrBlank()} target_bonded=${runCatching { adapter.bondedDevices.orEmpty().any { it.address.equals(target, true) } }.getOrNull()} scan_mode=${runCatching { adapter.scanMode }.getOrNull()} discovering=${runCatching { adapter.isDiscovering }.getOrNull()} marker_plan=${CarPlayBluetoothMarker.forProfile(profileId).joinToString(",") { it.name }}; eir_on_air_unverified")
+        if (jiuyin) jy(1, "LOCAL_ADAPTER", "generation=$myGeneration target_selected=${!target.isNullOrBlank()} target_bonded=${runCatching { adapter.bondedDevices.orEmpty().any { it.address.equals(target, true) } }.getOrNull()} scan_mode=${runCatching { adapter.scanMode }.getOrNull()} discovering=${runCatching { adapter.isDiscovering }.getOrNull()} marker_plan=${CarPlayBluetoothMarker.forProfile(markerProfileId).joinToString(",") { it.name }}; eir_on_air_unverified")
         log(
             "BT: 启动——监听 $SDP_NAME（…cafe，等车机连入）" +
-                (if (jiuyin) " + 九音双服务实验（…caff / ec884348，须有效 SDP 回调）"
+                (if (jiuyin) "，九音原厂入站模式（不主动 SDP/RFCOMM 拨号）"
                     else if (profile.allowOutboundIap2) " + 出站尝试车机 iAP2 服务（…caff）" else "，仅被动监听") +
                 if (target != null) {
                     "，目标：$target（只连/只收该设备）"
@@ -495,7 +498,7 @@ class Iap2Bluetooth internal constructor(
                 startMarkerWhenListening(myGeneration)
             },
             onFailure = { stage, error ->
-                if (CarPlayBluetoothMarker.usesDiscoveryMarker(profileId)) startMarkerWhenListening(myGeneration)
+                if (CarPlayBluetoothMarker.usesDiscoveryMarker(markerProfileId)) startMarkerWhenListening(myGeneration)
                 val now = SystemClock.elapsedRealtime()
                 val previous = lastErrorAt[stage]
                 if (previous == null || now - previous >= 30_000) {
@@ -516,7 +519,7 @@ class Iap2Bluetooth internal constructor(
         worker = AcceptWorker(myGeneration, newListener, acceptThread)
         acceptWorker = worker
         acceptThread.start()
-        if (profile.allowOutboundIap2) {
+        if (profile.allowOutboundIap2 && !jiuyin) {
             Thread({ connectLoop(worker) }, "iap2-bt-client").apply {
                 isDaemon = true
                 clientThread = this
@@ -524,6 +527,10 @@ class Iap2Bluetooth internal constructor(
             }
         } else {
             log("BT: 被动监听模式——保留系统蓝牙连接，不扫描、不出站拨号、不主动断开配置文件")
+            if (jiuyin) {
+                jiuyinDiscoveryState = "inbound_only"
+                jy(1, "DISCOVERY_POLICY", "state=inbound_only; system_bluetooth_allowed=true; app_outbound_sdp_rfcomm=false")
+            }
         }
         return true
     }
@@ -1451,6 +1458,7 @@ class Iap2Bluetooth internal constructor(
             }
             // M752 channel 4 accepted all three 660 dials, but both sides sent zero payload
             // bytes. Only the explicitly selected iphone experiment initiates the link.
+            if (jiuyin) jy(4, "LINK_START", "handshake=$handshakeId mode=${if (experimentalIphone) "active" else "passive"} expected_peer_link_version=1 expected_control_version=2", attempt)
             val openedChannel = RfcommLinkChannel(transport, sessionLog, initiateNegotiation = experimentalIphone)
             channel = openedChannel
             transport.channel = openedChannel
@@ -1676,7 +1684,8 @@ private class RfcommLinkChannel(
         }
         engine.onPeerSynchronizationAdopted = { sync ->
             log(
-                "LINK: 采纳对端会话表 maxOutgoing=${sync.maxOutgoing} maxLen=${sync.maxLength} " +
+                "LINK: 采纳对端会话表 linkVersion=1 maxOutgoing=${sync.maxOutgoing} maxLen=${sync.maxLength} " +
+                    "retransmitMs=${sync.retransmissionTimeoutMillis} ackMs=${sync.acknowledgementTimeoutMillis} maxRetransmissions=${sync.maxRetransmissions} maxAcknowledgements=${sync.maxAcknowledgements} " +
                     "sessions=" + sync.sessions.joinToString { "${it.id}/k${it.kind}/v${it.version}" },
             )
         }

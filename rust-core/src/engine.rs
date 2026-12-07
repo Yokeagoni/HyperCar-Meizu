@@ -110,6 +110,8 @@ pub struct EngineConfig {
     #[serde(default)]
     pub head_unit_profile: String,
     #[serde(default)]
+    pub jiuyin_wire_compat: bool,
+    #[serde(default)]
     pub bmw_id85_siri_prewarm: bool,
     #[serde(default)]
     pub mbux_screen_bootstrap: bool,
@@ -580,6 +582,7 @@ pub async fn run_engine(
         m2pro_can_learn: cfg.m2pro_can_learn,
         denso_outback_hint: cfg.denso_outback_hint,
         head_unit_profile: cfg.head_unit_profile.clone(),
+        jiuyin_wire_compat: cfg.jiuyin_wire_compat,
         mbux_screen_bootstrap: cfg.mbux_screen_bootstrap,
         id9_screen_bootstrap: cfg.id9_screen_bootstrap,
         nbt_audio_first: cfg.nbt_audio_first,

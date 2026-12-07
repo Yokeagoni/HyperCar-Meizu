@@ -4,7 +4,7 @@ use tokio::{sync::{Notify, watch}, time::Instant};
 use crate::{airplay::SocketProvider, emit_log};
 
 pub(crate) fn idle_only(profile: &str, id9: bool, mbux: bool, desktop: bool) -> bool {
-    !desktop && (profile == "bmw_id85" || id9 || mbux)
+    !desktop && (matches!(profile, "bmw_id85" | "jiuyin_m752") || id9 || mbux)
 }
 
 #[derive(Clone, Copy)]

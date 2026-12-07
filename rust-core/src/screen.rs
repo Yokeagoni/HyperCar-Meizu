@@ -4,6 +4,8 @@
 //!  - `[0..4)`  u32LE body 长度（VideoFrame 含 16B Poly1305 tag）
 //!  - `[4]`     u8 opcode：0=VideoFrame，1=VideoConfig，2=KeepAlive，5=KeepAliveWithBody
 //!  - `[6]`     u8 small_param[1]：AVC config=0x04；HEVC config=0x1e且[7]=1
+//!    Jiuyin AVC experiment only: [6..8]=16 01; actual SPS dimensions also at offsets 40/56;
+//!    config uses the matching IDR PTS and first encrypted frame uses header[5]=0x10.
 //!  - `[5]`     HEVC VideoFrame=0x10；HEVC config body为hvc1 sample entry包含hvcC
 //!  - `[8..16)` params[0]：NTP 32.32 LE 时间戳（VideoFrame 用 pts 换算；config/keepAlive 归零）
 //!  - `[16..20)` params[1] 低 4 字节 = width f32 LE；`[20..24)` = height f32 LE
@@ -128,6 +130,7 @@ pub enum ScreenCipher {
 /// 屏幕流发送器：持有 TCP 写半部（由调用方 `split_owned` 后传入）与加密形态。
 pub struct ScreenSender {
     instrument_map: bool,
+    jiuyin_wire_compat: bool,
     w: OwnedWriteHalf,
     cipher: ScreenCipher,
     /** ChaCha 帧计数（每帧自增；AES-CTR 形态不使用但照常计数，对齐参考实现）。 */
@@ -203,6 +206,7 @@ impl ScreenSender {
             cipher,
             frame_counter: 0,
             instrument_map: false,
+            jiuyin_wire_compat: false,
             width: even_width as f32,
             height: even_height as f32,
             display_target: None,
@@ -241,6 +245,11 @@ impl ScreenSender {
             tcp_monitor: None,
             feedback_writes: None,
         }
+    }
+
+    pub(crate) fn enable_jiuyin_wire_compat(&mut self) {
+        self.jiuyin_wire_compat = true;
+        self.keep_alive_with_stats = true;
     }
 
     pub(crate) fn mark_instrument_map(&mut self) { self.instrument_map = true; }
@@ -475,7 +484,7 @@ impl ScreenSender {
     pub async fn send_config(&mut self, avcc: &[u8]) -> std::io::Result<()> {
         if self.codec!=VideoCodec::H264 {return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,"AVC configuration supplied for HEVC source"));}
         let size=crate::h264::avcc_dimensions(avcc);
-        self.write_config(avcc,size,None).await.map(|_| ())
+        self.write_config(avcc,size,None,None).await.map(|_| ())
     }
 
     async fn write_video_record(&mut self, bytes: &[u8], instrument: Option<InstrumentWrite<'_>>) -> std::io::Result<bool> {
@@ -497,9 +506,11 @@ impl ScreenSender {
         Ok(true)
     }
 
-    async fn write_config(&mut self, avcc: &[u8], sps_size: Option<(u32,u32)>, instrument: Option<InstrumentWrite<'_>>)
+    async fn write_config(&mut self, avcc: &[u8], sps_size: Option<(u32,u32)>, config_pts_us: Option<u64>, instrument: Option<InstrumentWrite<'_>>)
         -> std::io::Result<bool> {
-        let mut header = build_header(OP_CONFIG, avcc.len(), &ZERO_TS);
+        let jiuyin = self.jiuyin_wire_compat && self.codec == VideoCodec::H264;
+        let stamp = if jiuyin { config_pts_us.map(ntp_le_from_us).unwrap_or(ZERO_TS) } else { ZERO_TS };
+        let mut header = build_header(OP_CONFIG, avcc.len(), &stamp);
         header[6] = SCREEN_FLAG_ENCRYPTED;
         if self.codec == VideoCodec::Hevc {header[6]=0x1e;header[7]=1;}
         // params[1]（偏移 16）里是**两个** f32：width 在 16..20、height 在 20..24。
@@ -507,6 +518,10 @@ impl ScreenSender {
         let (display_w, display_h) = sps_size.unwrap_or_else(|| self.size());
         header[16..20].copy_from_slice(&(display_w as f32).to_le_bytes());
         header[20..24].copy_from_slice(&(display_h as f32).to_le_bytes());
+        if jiuyin {
+            apply_jiuyin_avc_config_layout(&mut header);
+            crate::emit_log(&format!("JIUYIN-VIDEO: avc_config flags=16/01 dims_offsets=16,40,56 actual_sps={sps_size:?} header={display_w}x{display_h} config_pts_us={config_pts_us:?}"));
+        }
         let mut wire = Vec::with_capacity(HEADER_LEN + avcc.len());
         wire.extend_from_slice(&header);
         wire.extend_from_slice(avcc);
@@ -541,7 +556,7 @@ impl ScreenSender {
         if !self.config_sent {
             if let (Some(v),Some(s),Some(p))=(&self.last_vps,&self.last_sps,&self.last_pps) {
                 let (config,size)=crate::hevc::build_config(v,s,p).ok_or_else(||std::io::Error::new(std::io::ErrorKind::InvalidData,"invalid or unsupported HEVC parameter sets"))?;
-                return self.write_config(&config,Some(size),instrument).await;
+                return self.write_config(&config,Some(size),None,instrument).await;
             }
         }
         Ok(true)
@@ -626,13 +641,41 @@ impl ScreenSender {
                 _ => {}
             }
         }
-        if let (Some(s), Some(p)) = (sps, pps) {
+        if self.jiuyin_wire_compat {
+            // The reference config and first video frame share the same PTS.
+            // Cache encoder parameter sets (including split CSD) but emit a
+            // new config only with a random-access frame, using its actual PTS.
+            if let Some(s) = sps {
+                if self.last_sps.as_deref() != Some(s) {
+                    self.last_sps = Some(s.to_vec());
+                    self.last_pps = None;
+                    self.config_sent = false;
+                    self.waiting_idr = true;
+                }
+            }
+            if let Some(p) = pps {
+                if self.last_pps.as_deref() != Some(p) {
+                    self.last_pps = Some(p.to_vec());
+                    self.config_sent = false;
+                    self.waiting_idr = true;
+                }
+            }
+            if !self.config_sent && sync_frame.is_some() {
+                if let (Some(s), Some(p)) = (&self.last_sps, &self.last_pps) {
+                    let avcc = build_avcc(s, p);
+                    if !avcc.is_empty() {
+                        let size = crate::h264::avcc_dimensions(&avcc);
+                        if !self.write_config(&avcc, size, Some(pts_us), instrument).await? { return Ok(false); }
+                    }
+                }
+            }
+        } else if let (Some(s), Some(p)) = (sps, pps) {
             let changed = self.last_sps.as_deref() != Some(s) || self.last_pps.as_deref() != Some(p);
             if changed || !self.config_sent {
                 let avcc = build_avcc(s, p);
                 if !avcc.is_empty() {
                     let size = crate::h264::avcc_dimensions(&avcc);
-                    if !self.write_config(&avcc, size, instrument).await? { return Ok(false); }
+                    if !self.write_config(&avcc, size, None, instrument).await? { return Ok(false); }
                     self.last_sps = Some(s.to_vec());
                     self.last_pps = Some(p.to_vec());
                 }
@@ -678,7 +721,10 @@ impl ScreenSender {
         let (header, body) = match &mut self.cipher {
             ScreenCipher::ChaCha(key) => {
                 let mut header = build_header(OP_FRAME, plain.len() + TAG_SIZE, &ntp);
-                if self.codec==VideoCodec::Hevc {header[5]=0x10;}
+                if self.codec==VideoCodec::Hevc || (self.jiuyin_wire_compat && self.frame_counter == 0) {header[5]=0x10;}
+                if self.jiuyin_wire_compat && self.frame_counter == 0 {
+                    crate::emit_log("JIUYIN-VIDEO: first encrypted AVC frame header5=0x10 aad=final_header");
+                }
                 let sealed = chacha_seal(&*key, &nonce64(self.frame_counter), &plain, &header);
                 (header, sealed)
             }
@@ -757,13 +803,19 @@ impl ScreenSender {
             // 真车会解析这个 body —— 发全零占位会让严格接收端解不出字典。
             let bytes_per_second = bytes_in_window as f64 / window;
             let fps = (frames_in_window as f64 / window).round() as i64;
-            let stats = crate::bplist::encode(&crate::bplist::Value::dict(vec![
+            let mut fields = vec![
                 ("txUsageAvg", crate::bplist::Value::real(bytes_per_second)),
                 ("encoderCurrentFPS", crate::bplist::Value::int(fps)),
                 ("sentFramesAvg", crate::bplist::Value::int(frames_in_window as i64)),
                 ("queuedFramesAvg", crate::bplist::Value::int(0)),
                 ("lossAvg", crate::bplist::Value::real(0.0)),
-            ]));
+            ];
+            if self.jiuyin_wire_compat {
+                // Include measured kernel RTT when available; do not invent unknown receiver metrics.
+                let sample = crate::tcp_diagnostics::TcpSnapshot::capture(self.w.as_ref().as_raw_fd(), self.connection_id().unwrap_or(0));
+                if let Some(rtt) = sample.rtt_us { fields.push(("rttAvg", crate::bplist::Value::int((rtt as i64 + 500) / 1000))); }
+            }
+            let stats = crate::bplist::encode(&crate::bplist::Value::dict(fields));
             (OP_KEEP_ALIVE_WITH_BODY, stats)
         } else {
             (OP_KEEP_ALIVE, Vec::new())
@@ -820,6 +872,29 @@ impl Drop for ScreenSender {
         self.publish_format(None, None);
         self.tcp_monitor.take();
     }
+}
+
+// M752 A/B capture: three identical dimension pairs and flags 16/01.
+// Keep the actual encoded geometry, not hardcoded 854x480.
+fn apply_jiuyin_avc_config_layout(header: &mut [u8; HEADER_LEN]) {
+    header[6] = 0x16;
+    header[7] = 0x01;
+    let dimensions: [u8; 8] = header[16..24].try_into().unwrap();
+    header[40..48].copy_from_slice(&dimensions);
+    header[56..64].copy_from_slice(&dimensions);
+}
+
+#[test]
+fn jiuyin_config_layout_matches_capture_without_stretching() {
+    let mut header = build_header(OP_CONFIG, 40, &[1; 8]);
+    header[16..20].copy_from_slice(&854f32.to_le_bytes());
+    header[20..24].copy_from_slice(&480f32.to_le_bytes());
+    apply_jiuyin_avc_config_layout(&mut header);
+    assert_eq!(&header[..8], &[40, 0, 0, 0, 1, 0, 0x16, 1]);
+    assert_eq!(&header[8..16], &[1; 8]);
+    assert_eq!(&header[16..24], &header[40..48]);
+    assert_eq!(&header[16..24], &header[56..64]);
+    assert!(header[64..].iter().all(|&b| b == 0));
 }
 
 /** 128 字节消息头：u32LE body 长度、opcode、NTP 32.32 LE 时间戳（params[0]），其余为零。 */
@@ -999,6 +1074,48 @@ mod tests {
         assert!(sent.unwrap());
         assert!(!sender.send_instrument_map_while(&idr, 2_000, &write_while_bound, Duration::from_millis(750)).await.unwrap());
         assert_eq!(sender.frames_sent(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn jiuyin_avc_first_frame_aad_and_stats_are_independent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut sender = ScreenSender::new(socket.into_split().1, ScreenCipher::ChaCha([7;32]), 854, 480, false);
+        sender.enable_jiuyin_wire_compat();
+        sender.send_video_annexb(&[0,0,0,1,0x67,0x42,0,0x1f], 500).await.unwrap();
+        sender.send_video_annexb(&[0,0,0,1,0x68,1], 1_000).await.unwrap();
+        assert!(!sender.config_sent);
+        sender.send_video_annexb(&[0,0,0,1,0x65,2], 2_000).await.unwrap();
+        let mut h = [0u8; HEADER_LEN];
+        peer.read_exact(&mut h).await.unwrap();
+        assert_eq!(&h[4..8], &[1,0,0x16,1]);
+        assert_eq!(&h[8..16], &ntp_le_from_us(2_000));
+        assert_eq!(&h[16..24], &h[40..48]);
+        assert_eq!(&h[16..24], &h[56..64]);
+        let mut b = vec![0; u32::from_le_bytes(h[..4].try_into().unwrap()) as usize];
+        peer.read_exact(&mut b).await.unwrap();
+        assert_eq!(b, build_avcc(&[0x67,0x42,0,0x1f], &[0x68,1]));
+        peer.read_exact(&mut h).await.unwrap();
+        assert_eq!(&h[4..8], &[0,0x10,0,0]);
+        assert_eq!(&h[8..16], &ntp_le_from_us(2_000));
+        b.resize(u32::from_le_bytes(h[..4].try_into().unwrap()) as usize, 0);
+        peer.read_exact(&mut b).await.unwrap();
+        assert_eq!(crate::crypto::chacha_open(&[7;32], &nonce64(0), &b, &h).unwrap(), vec![0,0,0,2,0x65,2]);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        sender.maybe_send_keep_alive().await.unwrap();
+        peer.read_exact(&mut h).await.unwrap();
+        assert_eq!(h[4], 5);
+        b.resize(u32::from_le_bytes(h[..4].try_into().unwrap()) as usize, 0);
+        peer.read_exact(&mut b).await.unwrap();
+        assert_eq!(f32::from_le_bytes(h[124..128].try_into().unwrap()), b.len() as f32);
+        assert!(crate::bplist::parse(&b).unwrap().get("encoderCurrentFPS").is_some());
+        sender.send_video_annexb(&[0,0,0,1,0x41,9], 3_000).await.unwrap();
+        peer.read_exact(&mut h).await.unwrap();
+        assert_eq!(&h[4..8], &[0,0,0,0]);
+        b.resize(u32::from_le_bytes(h[..4].try_into().unwrap()) as usize, 0);
+        peer.read_exact(&mut b).await.unwrap();
+        assert_eq!(crate::crypto::chacha_open(&[7;32], &nonce64(1), &b, &h).unwrap(), vec![0,0,0,2,0x41,9]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -6,8 +6,8 @@ import java.util.Locale
  * bounded discoverability lease before bonding. No socket or pairing is authorized. */
 internal object JiuyinDiscoveryPreparation {
     private val address = Regex("(?:[0-9A-F]{2}:){5}[0-9A-F]{2}")
-    fun ready(primaryRegistered: Boolean, phoneMarkerRegistered: Boolean): Boolean =
-        primaryRegistered && phoneMarkerRegistered
+    fun ready(primaryRegistered: Boolean, discoveryMarkerRegistered: Boolean, phoneMarkerRegistered: Boolean): Boolean =
+        primaryRegistered && discoveryMarkerRegistered && phoneMarkerRegistered
 
     fun key(manual: Boolean, target: String?, ready: Boolean, allowed: Boolean): String? {
         if (!manual || !ready || !allowed) return null

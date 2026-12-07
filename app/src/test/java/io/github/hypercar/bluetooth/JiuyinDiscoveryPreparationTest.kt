@@ -5,11 +5,10 @@ import org.junit.Test
 
 class JiuyinDiscoveryPreparationTest {
     private val mac = "00:88:21:04:58:04"
-    @Test fun bothLocalServicesMustBeRegistered() {
-        assertFalse(JiuyinDiscoveryPreparation.ready(false, false))
-        assertFalse(JiuyinDiscoveryPreparation.ready(true, false))
-        assertFalse(JiuyinDiscoveryPreparation.ready(false, true))
-        assertTrue(JiuyinDiscoveryPreparation.ready(true, true))
+    @Test fun allThreeLocalServicesMustBeRegistered() {
+        for (primary in listOf(false, true)) for (discovery in listOf(false, true)) for (phone in listOf(false, true)) {
+            assertEquals(primary && discovery && phone, JiuyinDiscoveryPreparation.ready(primary, discovery, phone))
+        }
     }
     @Test fun explicitUnbondedTargetCanPrepare() {
         assertEquals("bt:jiuyin:$mac", JiuyinDiscoveryPreparation.key(true, mac, true, true))

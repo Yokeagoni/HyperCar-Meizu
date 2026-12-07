@@ -29,7 +29,8 @@ internal class CarPlayBluetoothMarker(
     }
 
     companion object {
-        fun usesDiscoveryMarker(profileId: String): Boolean = profileId.startsWith("bmw_")
+        fun usesDiscoveryMarker(profileId: String): Boolean = profileId.startsWith("bmw_") ||
+            profileId == io.github.hypercar.headunit.HeadUnitProfiles.JIUYIN_M752_ID
 
         fun forProfile(profileId: String): List<Service> =
             if (usesDiscoveryMarker(profileId)) listOf(Service.DISCOVERY, Service.PHONE) else listOf(Service.PHONE)

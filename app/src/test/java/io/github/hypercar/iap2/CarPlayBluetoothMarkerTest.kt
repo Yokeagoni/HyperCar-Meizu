@@ -16,6 +16,12 @@ class CarPlayBluetoothMarkerTest {
         }
     }
 
+    @Test fun jiuyinPublishesBothObservedEirMarkers() {
+        val markers = CarPlayBluetoothMarker.forProfile("jiuyin_m752")
+        assertEquals(listOf(discovery, phone), markers.map { it.uuid })
+        assertEquals(listOf(phone), markers.filter { it.acceptsIap2 }.map { it.uuid })
+    }
+
     @Test fun otherAndUnknownProfilesKeepOnlyTheOriginalPhoneMarker() {
         for (profile in listOf("mercedes_mbux", "audi_mib3", "volkswagen_mib", "generic", "winplay", "")) {
             assertEquals(listOf(phone), CarPlayBluetoothMarker.forProfile(profile).map { it.uuid })

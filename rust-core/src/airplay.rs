@@ -61,6 +61,7 @@ pub struct AirplayParams {
     pub m2pro_can_learn: bool,
     pub denso_outback_hint: bool,
     pub head_unit_profile: String,
+    pub jiuyin_wire_compat: bool,
     pub mbux_screen_bootstrap: bool,
     pub id9_screen_bootstrap: bool,
     pub nbt_audio_first: bool,
@@ -225,8 +226,8 @@ async fn negotiate_connection(
 
     // 保留配对前的 best-effort 身份读取，供旧凭证公钥索引兼容使用。
     // 此阶段的 455 不表示缺少显示能力；显示信息在会话 SETUP 成功后重新读取。
-    let mut info = if p.id9_screen_bootstrap {
-        emit_log("ID9: pair first; defer /info until authenticated session SETUP");
+    let mut info = if p.jiuyin_wire_compat || p.id9_screen_bootstrap {
+        emit_log(if p.jiuyin_wire_compat { "JIUYIN-NET: pair first; defer /info until authenticated session SETUP" } else { "ID9: pair first; defer /info until authenticated session SETUP" });
         Value::dict(vec![])
     } else { match fetch_info(&channel, Vec::new(), false).await {
         Ok(v) => v,
@@ -327,7 +328,7 @@ async fn negotiate_connection(
 
     // 2a. 快路径：只在本机与这个接收端配对过时才直接 verify
     if paired_before && (verification_key.is_some() || migrate) {
-        let mut transport = RtspTransport::new(&channel);
+        let mut transport = RtspTransport::new(&channel, p.jiuyin_wire_compat);
         let verified = if migrate && verification_key.is_none() {
             PairVerifyClient::begin_legacy_migration(&identity, &mut transport, &pair_log)
         } else {
@@ -360,6 +361,7 @@ async fn negotiate_connection(
                         control_inbound = rx;
                         emit_log("PAIR: 已换新控制连接");
                     }
+                    None if p.jiuyin_wire_compat => return Err("JIUYIN: pair-verify retry requires a fresh TCP connection".into()),
                     None => emit_log("PAIR: ⚠ 新控制连接打开失败，沿用旧连接"),
                 }
             }
@@ -371,7 +373,7 @@ async fn negotiate_connection(
         let mut pairing_forbidden = false;
         let mut pairing_unsupported = false;
         {
-            let mut transport = RtspTransport::new(&channel);
+            let mut transport = RtspTransport::new(&channel, p.jiuyin_wire_compat);
             match PairSetupClient::run(&identity, &mut transport, &pair_log) {
                 Ok(public_key) => {
                     if verification_key.is_some_and(|saved| saved != public_key) {
@@ -386,7 +388,7 @@ async fn negotiate_connection(
                             pairing_forbidden = true;
                             emit_log("PAIR: initial pair-setup forbidden; require verified pair-verify");
                         }
-                        status if permits_legacy_pairing(&p.head_unit_profile, info.get("features").and_then(Value::as_int),
+                        status if !p.jiuyin_wire_compat && permits_legacy_pairing(&p.head_unit_profile, info.get("features").and_then(Value::as_int),
                             status, paired_before || prior_key.is_some() || receiver_pk.is_some()) => {
                             pairing_unsupported = true;
                             emit_log("PAIR: initial pair-setup endpoint unsupported on unpaired receiver");
@@ -406,12 +408,13 @@ async fn negotiate_connection(
                     control_inbound = rx;
                     emit_log("PAIR: 已换新控制连接");
                 }
+                None if p.jiuyin_wire_compat => return Err("JIUYIN: pairing retry after 403 requires a fresh TCP connection".into()),
                 None => emit_log("PAIR: ⚠ 新控制连接打开失败，沿用旧连接（可能仍被 403 污染）"),
             }
         }
 
         if !pairing_unsupported {
-            let mut transport = RtspTransport::new(&channel);
+            let mut transport = RtspTransport::new(&channel, p.jiuyin_wire_compat);
             let key = verification_key.or(pair_setup_key.map(|(_, key)| key));
             match PairVerifyClient::run(&identity, &mut transport, key.as_ref(), &pair_log) {
                 Ok(keys) => {
@@ -439,9 +442,20 @@ async fn negotiate_connection(
             .is_some_and(|(proof, pin)| m2pro_endpoint_matches(proof, pin, p.m2pro_can_learn, m2pro_link_key.as_ref()));
     // HEVC is offered in SETUP, before the receiver publishes the final /info model.
     // Use the same final-socket identity as the handoff, then require a fresh model for the command.
-    let prefer_hevc = !m2pro_endpoint && p.video_codec == "hevc";
+    let prefer_hevc = !p.jiuyin_wire_compat && !m2pro_endpoint && p.video_codec == "hevc";
     let mut box_bootstrap = !p.nbt_audio_first && !p.id9_screen_bootstrap && use_box_bootstrap(p.bmw_box_bootstrap, &info);
-    if box_bootstrap { crate::auth_setup::run(&channel).await?; }
+    if p.jiuyin_wire_compat {
+        if migration_proof.is_some() && verified_receiver_key.is_none() {
+            // Retry on a fresh socket with normal pair-setup; never use an unattributed key.
+            return Err(MIGRATION_KEY_UNAVAILABLE.into());
+        }
+        if shared_secret.is_none() || verified_receiver_key.is_none() {
+            return Err("JIUYIN: verified AirPlay pairing required before MFi-SAP".into());
+        }
+        emit_log("JIUYIN-NET: pair_verify=verified auth_setup=required before_session_setup=true");
+        crate::auth_setup::run(&channel).await?;
+        emit_log("JIUYIN-NET: auth_setup=verified");
+    } else if box_bootstrap { crate::auth_setup::run(&channel).await?; }
     else if p.mbux_screen_bootstrap {
         emit_log("MBUX: screen-before-RECORD bootstrap; auth-setup=true minimal_features=true latencyMs=100 deferred_audio=true");
         if shared_secret.is_none() {
@@ -480,7 +494,7 @@ async fn negotiate_connection(
     }
     if shared_secret.is_some() {
         let pin = verified_receiver_key.map(|key| PairingPin {
-            key, mfi: box_bootstrap || p.mbux_screen_bootstrap || saved_pin.as_ref().is_some_and(|pin| pin.mfi),
+            key, mfi: p.jiuyin_wire_compat || box_bootstrap || p.mbux_screen_bootstrap || saved_pin.as_ref().is_some_and(|pin| pin.mfi),
         });
         if pin != saved_pin || !std::path::Path::new(&paired_marker).exists() {
             save_pairing_marker(std::path::Path::new(&paired_marker), pin.as_ref())?;
@@ -499,7 +513,7 @@ async fn negotiate_connection(
     });
     let hevc_allowed=negotiated_hevc(hevc_proposed,&root);
     crate::emit_video_capabilities(hevc_allowed);
-    let preferred_codec = if m2pro_endpoint { "h264" } else { &p.video_codec };
+    let preferred_codec = if p.jiuyin_wire_compat || m2pro_endpoint { "h264" } else { &p.video_codec };
     emit_log(&format!("VIDEO-CODEC: preferred={preferred_codec} hevc_proposed={hevc_proposed} hevc_accepted={hevc_allowed}"));
     for line in audio_capability_lines(&info) { emit_log(&line); }
     let nbt_mode = p.nbt_audio_first && !desktop;
@@ -542,7 +556,7 @@ async fn negotiate_connection(
     ));
 
     // 按会话 SETUP 后的 /info 选择显示 UUID、坐标空间和屏幕保活格式。
-    let keep_alive_stats = p.keep_alive_stats
+    let keep_alive_stats = p.jiuyin_wire_compat || p.keep_alive_stats
         || info
             .get("keepAliveSendStatsAsBody")
             .and_then(Value::as_bool)
@@ -574,7 +588,9 @@ async fn negotiate_connection(
         .or_else(|| early_carwith_size.filter(|_| same_connection && info.get("displays").is_none()))
         .unwrap_or((0, 0));
     let early_rate = early_rate.as_ref().filter(|_| same_connection).map(|(uuid, fps)| (uuid.as_deref(), *fps));
-    let max_fps = session_display_max_fps(&info, display, session_info.fresh, early_rate);
+    let negotiated_max_fps = session_display_max_fps(&info, display, session_info.fresh, early_rate);
+    let max_fps = if p.jiuyin_wire_compat { Some(negotiated_max_fps.unwrap_or(30).min(30)) } else { negotiated_max_fps };
+    if p.jiuyin_wire_compat { emit_log(&format!("JIUYIN-VIDEO: receiver_geometry={disp_w}x{disp_h} negotiated_max_fps={negotiated_max_fps:?} test_fps_cap={max_fps:?}")); }
     {
         let mut pipeline = p.pipeline.lock();
         pipeline.display_size = (disp_w >= 2 && disp_h >= 2).then_some((disp_w,disp_h));
@@ -816,7 +832,11 @@ async fn negotiate_connection(
 
     // 激活等待与后续音频协商期间也必须保持会话存活。
     // 句柄由协商结果持有；协商失败/取消时 Drop 自动停止本轮任务。
-    let idle_only = crate::udp_keepalive::idle_only(&p.head_unit_profile, p.id9_screen_bootstrap, mbux_media_compat, desktop);
+    let udp_profile: &str = if p.jiuyin_wire_compat { "jiuyin_m752" } else { &p.head_unit_profile };
+    let idle_only = crate::udp_keepalive::idle_only(udp_profile, p.id9_screen_bootstrap, mbux_media_compat, desktop);
+    if p.jiuyin_wire_compat {
+        emit_log(&format!("JIUYIN-NET: eventPort={event_port} keepAlivePort={keep_alive_port} udp_idle_only={idle_only} screen_stats={keep_alive_stats} event_encrypted={event_encrypted}"));
+    }
     let mut heartbeat_tasks = spawn_keepalive_loops(
         channel.clone(), factory.clone(), keep_alive_port, p.car_ip.clone(), stop.clone(), Some(wifi_iap_id), idle_only,
         p.pipeline.clone(),
@@ -3716,6 +3736,7 @@ mod display_size_tests {
         for (profile, desktop, expected) in [
             ("bmw_id85", false, true), ("bmw_id85", true, false),
             ("bmw_id6", false, false), ("bmw_custom", false, false),
+            ("jiuyin_m752", false, true), ("jiuyin_m752", true, false),
         ] {
             assert_eq!(crate::udp_keepalive::idle_only(profile, false, false, desktop), expected);
         }
@@ -4345,7 +4366,7 @@ fn buffered_profile_params_for_test() -> AirplayParams {
         car_ip:"127.0.0.1".into(), airplay_port:7000, device_id:String::new(), device_name:String::new(),
         wifi_mac_address:None, identity_path:String::new(), receiver_id:None, receiver_model:None, receiver_previously_connected:true,
         enable_audio:true, independent_navigation_audio:true, audio_codec:"auto".into(), video_codec:"h264".into(), bmw_capabilities:true,
-        microphone_probe:None, keep_alive_stats:false, request_receiver_stats:false, bmw_box_bootstrap:true, skip_bluetooth_handoff:false, m2pro_bluetooth_handoff:false, m2pro_can_learn:false,denso_outback_hint:false, head_unit_profile:"bmw_id9".into(),
+        microphone_probe:None, keep_alive_stats:false, request_receiver_stats:false, bmw_box_bootstrap:true, skip_bluetooth_handoff:false, m2pro_bluetooth_handoff:false, m2pro_can_learn:false,denso_outback_hint:false, head_unit_profile:"bmw_id9".into(), jiuyin_wire_compat:false,
         mbux_screen_bootstrap:false, id9_screen_bootstrap:true, nbt_audio_first:false, mbux_media_compat:false,
         desktop_receiver:false, width:1920, height:720, touch_display:None, touch_rect:None,
         encoder_size:Arc::new(Mutex::new((1920,720))), touch_size:Arc::new(Mutex::new((1920,720))),
@@ -5843,17 +5864,43 @@ fn handle_touch_sample(
 struct RtspTransport<'a> {
     channel: &'a Arc<RtspChannel>,
     initial_status: Option<u16>,
+    jiuyin_wire_compat: bool,
 }
 
 impl<'a> RtspTransport<'a> {
-    fn new(channel: &'a Arc<RtspChannel>) -> Self {
-        Self { channel, initial_status: None }
+    fn new(channel: &'a Arc<RtspChannel>, jiuyin_wire_compat: bool) -> Self {
+        Self { channel, initial_status: None, jiuyin_wire_compat }
     }
+}
+
+// iPhone A/B capture: the advertised Content-Type differs; both bodies are TLV8.
+fn pairing_request_metadata(jiuyin: bool, path: &str) -> (&'static str, Vec<(&'static str, String)>) {
+    if jiuyin && path == "/pair-setup" {
+        ("application/x-apple-binary-plist", vec![("X-Apple-HKP", "0".into())])
+    } else {
+        (if jiuyin { "application/octet-stream" } else { "application/pairing+tlv8" },
+            vec![("X-Apple-HKP", "2".into()), ("X-Apple-PD", "1".into())])
+    }
+}
+
+#[test]
+fn jiuyin_pairing_metadata_matches_capture_without_changing_generic() {
+    let (ct, headers) = pairing_request_metadata(true, "/pair-setup");
+    assert_eq!(ct, "application/x-apple-binary-plist");
+    assert_eq!(headers, vec![("X-Apple-HKP", "0".to_string())]);
+    let (ct, headers) = pairing_request_metadata(true, "/pair-verify");
+    assert_eq!(ct, "application/octet-stream");
+    assert_eq!(headers, vec![("X-Apple-HKP", "2".to_string()), ("X-Apple-PD", "1".to_string())]);
+    assert_eq!(pairing_request_metadata(false, "/pair-setup").0, "application/pairing+tlv8");
 }
 
 impl TlvTransport for RtspTransport<'_> {
     fn exchange(&mut self, path: &str, body: &[u8]) -> Result<Vec<u8>, String> {
         let channel = self.channel.clone();
+        let (content_type, headers) = pairing_request_metadata(self.jiuyin_wire_compat, path);
+        if self.jiuyin_wire_compat {
+            emit_log(&format!("JIUYIN-NET: pairing request path={path} content_type={content_type} hkp={} bytes={}", headers[0].1, body.len()));
+        }
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async move {
                 channel
@@ -5861,8 +5908,8 @@ impl TlvTransport for RtspTransport<'_> {
                         "POST",
                         path,
                         body,
-                        "application/pairing+tlv8",
-                        &[("X-Apple-HKP", "2".to_string()), ("X-Apple-PD", "1".to_string())],
+                        content_type,
+                        &headers,
                         Duration::from_secs(10),
                     )
                     .await
@@ -5871,6 +5918,9 @@ impl TlvTransport for RtspTransport<'_> {
         match result {
             Ok(resp) => {
                 self.initial_status.get_or_insert(resp.status());
+                if self.jiuyin_wire_compat {
+                    emit_log(&format!("JIUYIN-NET: pairing response path={path} status={} bytes={}", resp.status(), resp.body.len()));
+                }
                 if resp.status() != 200 {
                     Err(format!("{path} 应答 [{}]", resp.first_line))
                 } else {

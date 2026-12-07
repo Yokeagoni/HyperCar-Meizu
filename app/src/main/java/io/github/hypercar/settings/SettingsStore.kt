@@ -544,7 +544,7 @@ object SettingsStore {
         val plan = VideoEncodingPlan.fit(
             (receiverViewport?.first ?: width),
             (receiverViewport?.second ?: height),
-            videoFps,
+            if (headUnitProfile.jiuyinDiagnostics) videoFps.coerceAtMost(30) else videoFps,
         )
         return buildString {
             append("{")
@@ -553,6 +553,7 @@ object SettingsStore {
             append("\"car_ip\":\"").append(esc(carIp)).append("\",")
             append("\"airplay_port\":").append(airplayPort).append(",")
             append("\"head_unit_profile\":").append(org.json.JSONObject.quote(profile.protocolProfileId)).append(",")
+            append("\"jiuyin_wire_compat\":").append(headUnitProfile.jiuyinDiagnostics).append(",")
             if (headUnitProfile.id == io.github.hypercar.headunit.HeadUnitProfiles.BMW_ID85.id) {
                 append("\"bmw_id85_siri_prewarm\":true,")
                 if (!carWithSource && bmwSelfCallAudio) append("\"bmw_id85_self_call_audio\":true,")
@@ -590,7 +591,7 @@ object SettingsStore {
             // Public CarLife+ keeps its phone microphone, as in the reference.
             // The existing Xiaomi car-microphone bridge remains unchanged.
             append("\"carwith_microphone\":").append(profile.airplayAudioEnabled && carWithSource && !systemCarLifeSource).append(",")
-            append("\"video_codec\":\"").append(VideoCodecPolicy.forHardware(videoCodec, VideoHardwareCapabilities.hevcEncoderAvailable)).append("\",")
+            append("\"video_codec\":\"").append(if (headUnitProfile.jiuyinDiagnostics) "h264" else VideoCodecPolicy.forHardware(videoCodec, VideoHardwareCapabilities.hevcEncoderAvailable)).append("\",")
             append("\"bmw_capabilities\":").append(profile.protocolProfileId.startsWith("bmw_")).append(",")
             append("\"audio_codec\":\"").append(audioCodec).append("\",")
             append("\"independent_navigation_audio\":").append(independentNavigationAudio).append(",")

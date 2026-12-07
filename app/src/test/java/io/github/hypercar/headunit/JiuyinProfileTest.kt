@@ -8,11 +8,11 @@ class JiuyinProfileTest {
         val p = HeadUnitProfiles.JIUYIN_M752
         assertFalse(p.verified)
         assertFalse(p.dropProfilesBeforeIap2)
-        assertTrue(p.allowOutboundIap2)
+        assertFalse(p.allowOutboundIap2)
         assertTrue(p.airplayAudioEnabled)
         assertEquals("generic", p.protocolProfileId)
         assertEquals(listOf(p), HeadUnitPicker.search(HeadUnitProfiles.builtin, "九音 M752"))
-        val remote = p.copy(dropProfilesBeforeIap2 = true, allowOutboundIap2 = false)
+        val remote = p.copy(dropProfilesBeforeIap2 = true, allowOutboundIap2 = true)
         val catalog = RemoteProfiles.mergeCatalog(HeadUnitProfiles.builtin,
             RemoteProfiles.Parsed(RemoteProfiles.SCHEMA, listOf(remote)))
         val selected = catalog.select(p.id)
