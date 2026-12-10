@@ -2121,6 +2121,56 @@ object HyperCarRepo {
         }
     }
 
+    // Read-only Jiuyin Wi-Fi diagnostics. Never establish trust from an SSID or IP address.
+    @Volatile private var lastJiuyinWifiObservation: Pair<Long, String>? = null
+
+    private fun observeJiuyinWifi(context: Context, cm: ConnectivityManager, attempt: Long,
+                                  ssid: String?, receiver: String?, network: Network?, discoveryReady: Boolean) {
+        if (!headUnitProfile.jiuyinDiagnostics || !sessionLive.get() || connectionAttemptId != attempt) return
+        val detail = runCatching {
+            val target = sessionTargetCar()
+            val paired = target != null && SettingsStore.isCarPaired(target)
+            val credentialEvidence = target != null && PairingEvidence.read(context.filesDir, target).mayDropProfiles
+            val associated = ssid != null && SettingsStore.knownCarNetworks.any {
+                it.substringBeforeLast('|', "") == ssid && it.substringAfterLast('|', "").equals(target, true)
+            }
+            val candidates = wifiNetworks(context).joinToString(";") { candidate ->
+                val caps = cm.getNetworkCapabilities(candidate)
+                val link = cm.getLinkProperties(candidate)
+                val visible = CarWifiPolicy.visibleSsid((caps?.transportInfo as? android.net.wifi.WifiInfo)?.ssid)
+                val ipv4 = link?.linkAddresses?.filter { it.address is java.net.Inet4Address }
+                    ?.joinToString(",") { "${it.address.hostAddress}/${it.prefixLength}" }.orEmpty()
+                "net=$candidate if=${link?.interfaceName ?: "-"} ssidVisible=${visible != null}" +
+                    " stationMatch=${ssid != null && visible == ssid} ipv4=${ipv4.ifEmpty { "-" }}" +
+                    " hasAddress=${CarWifiPolicy.hasUsableAddress(link)}" +
+                    " defaultRoute=${link?.routes?.any { it.isDefaultRoute } == true}" +
+                    " internet=${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true}" +
+                    " validated=${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true}"
+            }.ifEmpty { "none" }
+            val stage = when {
+                !discoveryReady -> "discovery_not_ready"
+                ssid == null -> "station_ssid_unavailable"
+                target == null -> "target_not_selected"
+                !paired -> "carplay_not_paired"
+                !credentialEvidence -> "pairing_evidence_missing"
+                receiver == null -> "known_receiver_not_verified"
+                network == null -> "known_network_not_usable"
+                boundNetwork != network -> "candidate_not_bound"
+                else -> "candidate_bound"
+            }
+            "stage=$stage targetSelected=${target != null} paired=$paired credentialEvidence=$credentialEvidence" +
+                " stationVisible=${ssid != null} savedAssociation=$associated verifiedReceiver=${receiver != null}" +
+                " candidate=${network ?: "-"} appBound=${boundNetwork ?: "-"}" +
+                " processBound=${cm.boundNetworkForProcess ?: "-"} default=${cm.activeNetwork ?: "-"}" +
+                " candidates=[$candidates]"
+        }.getOrElse { "stage=observation_failed error=${it.javaClass.simpleName}" }
+        val observation = attempt to detail
+        if (lastJiuyinWifiObservation != observation) {
+            lastJiuyinWifiObservation = observation
+            jy(5, "WIFI_POLICY_OBSERVATION", detail, attempt)
+        }
+    }
+
     private suspend fun resumeKnownCarNetwork(context: Context, advertiser: CarPlayCtrlAdvertiser,
                                               credentialsPending: () -> Boolean) {
         if (headUnitProfile.id == HeadUnitProfiles.LINCOLN_ID) return
@@ -2168,6 +2218,7 @@ object HyperCarRepo {
         val network = if (ssid != null && mac != null)
             reserved?.wake?.network ?: retainedNetwork?.takeIf { retainedSsid != null } ?: associated?.first
                 ?: knownWifiNetwork(context, ssid) else null
+        observeJiuyinWifi(context, cm, attempt, ssid, mac, network, discovery != null)
         autoConnectChanges.lock()
         try {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
