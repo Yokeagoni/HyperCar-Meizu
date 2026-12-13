@@ -146,7 +146,13 @@ class SessionResourceLifecycleTest {
             fail("failure expected")
         } catch (error: IllegalStateException) {
             assertSame(startup, error)
-            assertSame(cleanup, error.suppressed.single())
+            val suppressed = error.suppressed.single()
+            assertTrue(suppressed is IllegalStateException)
+            assertEquals(cleanup.message, suppressed.message)
+            // Coroutine stack-trace recovery may copy the exception across withContext.
+            assertTrue("Original cleanup exception must be preserved",
+                suppressed === cleanup || suppressed.cause === cleanup)
+            assertEquals(2, calls)
         }
     }
 
