@@ -23,9 +23,14 @@ internal class LatestMusicQuery<T>(
 ) {
     private val revision = AtomicLong()
 
-    fun invalidate() { revision.incrementAndGet() }
+    @Synchronized fun invalidate() {
+        revision.incrementAndGet()
+        // Pending queries retain player/service references; drop them rather than waiting
+        // for a blocked Binder call. In-flight work still uses the revision check.
+        (worker as? ThreadPoolExecutor)?.queue?.clear()
+    }
 
-    fun submit(read: () -> T, apply: (T) -> Unit) {
+    @Synchronized fun submit(read: () -> T, apply: (T) -> Unit) {
         val ticket = revision.incrementAndGet()
         worker.execute {
             if (ticket != revision.get()) return@execute

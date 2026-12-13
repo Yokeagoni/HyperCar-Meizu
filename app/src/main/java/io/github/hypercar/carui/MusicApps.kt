@@ -9,8 +9,8 @@ import android.graphics.drawable.Drawable
 /**
  * 已安装的音乐 App 列表（只列装了的，按常用顺序）。
  *
- * 不遍历所有 App：音乐卡片左上角只放用户真正会用来放歌的几个，
- * 避免把系统播放器/视频 App 混进来。
+ * 保留内置播放器，并允许用户在手机设置中明确添加自己的音乐 App。
+ * 自定义选择只扩展音乐列表，不改变内置播放器的限制策略。
  */
 object MusicApps {
 
@@ -34,10 +34,20 @@ object MusicApps {
 
     internal fun isKnownPlayer(packageName: String) = packageName in CANDIDATES
 
+    internal fun isSelectablePlayer(packageName: String, custom: Set<String> = CarUiSettings.customMusicPackages) =
+        isKnownPlayer(packageName) || packageName in custom
+
+    internal fun playerPackages(custom: Set<String>): List<String> = (CANDIDATES + custom.sorted()).distinct()
+
+    internal fun isCustomCandidate(packageName: String, ownPackage: String): Boolean =
+        packageName.isNotBlank() && packageName != ownPackage && !isKnownPlayer(packageName) &&
+            !ShortVideoApps.isSupported(packageName) && MapProvider.entries.none { it.packageName == packageName } &&
+            packageName != "com.miui.carlink"
+
     internal fun idlePlayer(installed: List<String>, selected: String?, default: String): String? =
         selected?.takeIf { it in installed } ?: default.takeIf { it in installed } ?: installed.singleOrNull()
 
-    fun installed(context: Context): List<Entry> = installedEntries(context, CANDIDATES)
+    fun installed(context: Context): List<Entry> = installedEntries(context, playerPackages(CarUiSettings.customMusicPackages))
 
     internal fun installedEntries(context: Context, packages: List<String>): List<Entry> {
         val pm = context.packageManager
@@ -45,7 +55,7 @@ object MusicApps {
             runCatching {
                 val ai = pm.getApplicationInfo(pkg, 0)
                 // 没有 Launcher 入口的（组件被禁用/仅服务）不算可切换
-                if (pm.getLaunchIntentForPackage(pkg) == null) return@runCatching null
+                if (!ai.enabled || pm.getLaunchIntentForPackage(pkg) == null) return@runCatching null
                 Entry(
                     packageName = pkg,
                     label = pm.getApplicationLabel(ai).toString(),

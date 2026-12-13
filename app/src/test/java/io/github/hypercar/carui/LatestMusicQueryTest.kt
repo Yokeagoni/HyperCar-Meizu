@@ -55,6 +55,30 @@ class LatestMusicQueryTest {
         assertEquals(listOf("new"), results)
     }
 
+    @Test fun invalidateReleasesQueuedQueryWhileWorkerIsBlocked() {
+        val worker = java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+            java.util.concurrent.ArrayBlockingQueue<Runnable>(1))
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val completed = LinkedBlockingQueue<Int>()
+        val query = LatestMusicQuery<Int>("test-clear-queue", { it() }, { throw AssertionError(it) }, worker)
+        try {
+            query.submit({ started.countDown(); release.await(); 1 }, { completed.add(it) })
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            query.submit({ 2 }, { completed.add(it) })
+            assertEquals(1, worker.queue.size)
+            query.invalidate()
+            assertTrue(worker.queue.isEmpty())
+            query.submit({ 3 }, { completed.add(it) })
+            release.countDown()
+            assertEquals(3, completed.poll(2, TimeUnit.SECONDS))
+            assertTrue(completed.isEmpty())
+        } finally {
+            release.countDown()
+            worker.shutdownNow()
+        }
+    }
+
     @Test fun deadPlayerFailureDoesNotPreventNextQuery() {
         val errors = LinkedBlockingQueue<Throwable>()
         val results = LinkedBlockingQueue<Int>()

@@ -19,6 +19,8 @@ object CarUiSettings {
         private set
     var defaultMusicPackage: String by mutableStateOf("")
         private set
+    var customMusicPackages: Set<String> by mutableStateOf(emptySet())
+        private set
     var autoPlayOnConnect: Boolean by mutableStateOf(false)
         private set
     var projectionPackages: Set<String> by mutableStateOf(emptySet())
@@ -35,6 +37,8 @@ object CarUiSettings {
         prefs = p
         defaultMap = MapApps.fromId(p.getString("default_map", MapProvider.AMAP.id))
         defaultMusicPackage = p.getString("default_music", "").orEmpty()
+        customMusicPackages = p.getStringSet("custom_music_packages", emptySet()).orEmpty()
+            .filter { MusicApps.isCustomCandidate(it, context.packageName) }.toSet()
         autoPlayOnConnect = p.getBoolean("auto_play", false)
         projectionPackages = ProjectionApps.eligiblePackages(
             p.getStringSet("projection_packages", emptySet()).orEmpty(), context.packageName,
@@ -65,6 +69,18 @@ object CarUiSettings {
     fun updateDefaultMusicPackage(packageName: String) {
         defaultMusicPackage = packageName
         prefs?.edit()?.putString("default_music", packageName)?.apply()
+    }
+
+    fun updateCustomMusicPackage(context: Context, packageName: String, enabled: Boolean) {
+        if (enabled && !MusicApps.isCustomCandidate(packageName, context.packageName)) return
+        val selected = if (enabled) customMusicPackages + packageName else customMusicPackages - packageName
+        if (selected == customMusicPackages) return
+        customMusicPackages = selected
+        prefs?.edit()?.putStringSet("custom_music_packages", selected)?.apply()
+        if (!enabled) {
+            if (defaultMusicPackage == packageName) updateDefaultMusicPackage("")
+            if (MusicBridge.preferredPlayer.value == packageName) MusicBridge.setDefaultPackage(defaultMusicPackage)
+        }
     }
 
     fun updateAutoPlayOnConnect(value: Boolean) {

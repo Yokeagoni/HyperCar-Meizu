@@ -108,6 +108,7 @@ class ShellPlaybackAudio {
         var media: PlaybackMediaRecorder? = null
         var pipe: Array<ParcelFileDescriptor>? = null
         var volume: CaptureVolume? = null
+        var linkedDeath: IBinder.DeathRecipient? = null
         return try {
             val format = AudioFormat.Builder().setSampleRate(48000)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -130,12 +131,19 @@ class ShellPlaybackAudio {
             android.util.Log.i("HyperCar", "CARUI-AUDIO: $volumeStatus")
             val descriptors = ParcelFileDescriptor.createPipe()
             pipe = descriptors
-            val death = IBinder.DeathRecipient { stop() }
+            val death = object : IBinder.DeathRecipient {
+                override fun binderDied() {
+                    synchronized(this@ShellPlaybackAudio) {
+                        if (session?.death === this) stop()
+                    }
+                }
+            }
             val manager = context.getSystemService(AudioManager::class.java) ?: error("audio manager unavailable")
             val mediaRecorder = PlaybackMediaRecorder(record, manager, ::createRecord)
             media = mediaRecorder
             val current = Session(mediaRecorder, descriptors[1], owner, death, captureVolume)
             owner.linkToDeath(death, 0)
+            linkedDeath = death
             session = current
             status = "capturing 48000Hz stereo PCM16; $volumeStatus"
             Thread({
@@ -160,8 +168,12 @@ class ShellPlaybackAudio {
                             if (now - lastInspect >= 5_000) {
                                 val detail = runCatching { current.volume.inspect(!nonzero) }
                                     .getOrElse { "route inspection failed: ${it.cause?.message ?: it.message}" }
-                                status = "capturing 48000Hz stereo PCM16; $detail"
-                                android.util.Log.i("HyperCar", "CARUI-AUDIO: $detail")
+                                synchronized(this) {
+                                    if (session === current && current.live.get()) {
+                                        status = "capturing 48000Hz stereo PCM16; $detail"
+                                        android.util.Log.i("HyperCar", "CARUI-AUDIO: $detail")
+                                    }
+                                }
                                 lastInspect = now
                                 nonzero = false
                             }
@@ -169,15 +181,23 @@ class ShellPlaybackAudio {
                         }
                     }
                 } catch (e: Exception) {
-                    if (current.live.get()) status = "capture failed: ${e.message}"
+                    synchronized(this) {
+                        if (session === current && current.live.get()) status = "capture failed: ${e.message}"
+                    }
                 } finally {
                     synchronized(this) { if (session === current) stop() }
                 }
             }, "hypercar-playback-capture").apply { isDaemon = true; start() }
             descriptors[0]
         } catch (e: Exception) {
-            runCatching { volume?.release() }
-            if (media != null) media.close() else recorder?.release()
+            if (session != null) {
+                stop()
+            } else {
+                runCatching { volume?.release() }
+                runCatching { if (media != null) media.close() else recorder?.release() }
+                    .onFailure { android.util.Log.w("HyperCar", "CARUI-AUDIO: failed startup recorder cleanup", it) }
+                linkedDeath?.let { runCatching { owner.unlinkToDeath(it, 0) } }
+            }
             pipe?.forEach { runCatching { it.close() } }
             status = "capture failed: ${e.cause?.message ?: e.message}"
             null
@@ -195,10 +215,17 @@ class ShellPlaybackAudio {
         val current = session ?: return
         session = null
         current.live.set(false)
-        runCatching { current.volume.release() }
-        current.media.close()
-        runCatching { current.output.close() }
-        runCatching { current.owner.unlinkToDeath(current.death, 0) }
-        status = "stopped"
+        val failures = mutableListOf<String>()
+        fun release(label: String, action: () -> Unit) {
+            runCatching(action).onFailure {
+                failures.add(label)
+                android.util.Log.w("HyperCar", "CARUI-AUDIO: $label cleanup failed", it)
+            }
+        }
+        release("volume") { current.volume.release() }
+        release("recorder") { current.media.close() }
+        release("pipe") { current.output.close() }
+        release("owner") { current.owner.unlinkToDeath(current.death, 0) }
+        status = if (failures.isEmpty()) "stopped" else "stop cleanup incomplete: ${failures.joinToString()}"
     }
 }

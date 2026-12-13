@@ -653,11 +653,18 @@ object MusicBridge {
         stopMediaHold()
         receiverAudioTake = null
         packageSwitchRevision.incrementAndGet()
-        if (!carConnected) return@onMusicThread
+        // Remember the old state before clearing it; otherwise the existing pause
+        // path is skipped even on the first disconnect.
+        val wasConnected = carConnected
+        sessionQueries.invalidate()
+        MusicArtwork.clear()
         playbackEngine = 0L
         carAudioReady = false
         autoPlayPending = false
         autoPlayDeadline = 0L
+        observedPlaying = null
+        snapshotEpoch.sessionChanged()
+        if (!wasConnected) return@onMusicThread
         // 不要只信 controller：切 App 后它可能还指向旧的会话。断连时把所有
         // 正在播放的 MediaSession 都暂停，避免手机外放/后台继续响。
         val s = service
@@ -886,8 +893,10 @@ object MusicBridge {
         val msm = service.getSystemService(MediaSessionManager::class.java)
         val component = ComponentName(service, MusicNotificationListener::class.java)
         if (sessionsListener == null && msm != null) {
-            val listener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
-                choose(list)
+            val listener = object : MediaSessionManager.OnActiveSessionsChangedListener {
+                override fun onActiveSessionsChanged(controllers: MutableList<MediaController>?) {
+                    if (this@MusicBridge.service === service && sessionsListener === this) choose(controllers)
+                }
             }
             sessionsListener = listener
             runCatching {
@@ -915,6 +924,9 @@ object MusicBridge {
         }
         sessionsListener = null
         service = null
+        lastChoiceKey = ""
+        lastRefreshAt = 0L
+        permissionDenied = false
         recordAudioListener("detached")
         publishNowPlaying(NowPlaying(reason = reason))
         HyperCarRepo.log("MUSIC: listener disconnected")
@@ -947,7 +959,7 @@ object MusicBridge {
                 target?.ratingType ?: Rating.RATING_NONE, sessions.size, denied,
                 runCatching { target?.queue?.map { it.queueId } }.getOrNull())
         }, { snapshot ->
-            if (service !== s) return@submit
+            if (service !== s || packageSwitchRevision.get() != selectionRevision) return@submit
             observedSelectionRevision = selectionRevision
             permissionDenied = snapshot.denied
             val target = snapshot.controller
@@ -981,7 +993,10 @@ object MusicBridge {
     }
 
     fun onNotificationChanged(packageName: String) {
+        val source = service ?: return
+        val revision = packageSwitchRevision.get()
         main.post {
+            if (service !== source || packageSwitchRevision.get() != revision) return@post
             if (controller?.packageName == packageName || controller == null) {
                 MusicArtwork.invalidate()
                 choose()

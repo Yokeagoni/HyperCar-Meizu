@@ -219,6 +219,8 @@
     <string name="phone_guide_open_profiles">"查看车机档案说明"</string>
     <string name="phone_projection_apps">"自定义投屏应用"</string>
     <string name="phone_projection_apps_hint">"仅对自绘车机 UI 生效。勾选后可在车机「更多应用」中打开。"</string>
+    <string name="phone_custom_music_apps">"自定义音乐软件"</string>
+    <string name="phone_custom_music_apps_hint">"勾选已安装的音乐播放器，将其加入自绘界面的音乐卡片和更多应用。播放控制需要软件支持 Android 媒体会话，内置播放器保持不变。"</string>
     <string name="phone_projection_apps_search">"搜索应用名或包名"</string>
     <string name="phone_loading_installed_apps">"正在读取已安装应用"</string>
     <string name="phone_projection_apps_load_failed">"读取应用列表失败，请关闭后重试"</string>

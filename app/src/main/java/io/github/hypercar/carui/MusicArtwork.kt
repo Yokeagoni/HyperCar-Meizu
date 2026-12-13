@@ -29,7 +29,17 @@ internal object MusicArtwork {
     val isResolving: Boolean get() = job != null
 
     fun invalidate() { refreshRequested = true; attemptedAt = -10_000L }
-    fun clear() { generation++; key=""; cached=null; reportedSource=""; job?.cancel(); job=null; attemptedAt=-10_000L }
+    fun clear() {
+        generation++
+        key = ""
+        cached = null
+        reportedSource = ""
+        val retired = job
+        job = null
+        refreshRequested = false
+        attemptedAt = -10_000L
+        retired?.cancel()
+    }
 
     fun resolve(service: NotificationListenerService?, pkg: String, metadata: MediaMetadata?, track: MusicTrackText, changed: () -> Unit): Bitmap? {
         val uris = listOf(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, MediaMetadata.METADATA_KEY_ART_URI,
@@ -43,6 +53,9 @@ internal object MusicArtwork {
             MediaMetadata.METADATA_KEY_DISPLAY_ICON).firstNotNullOfOrNull { runCatching { metadata?.getBitmap(it) }.getOrNull() }
             ?: runCatching { metadata?.description?.iconBitmap }.getOrNull()
         if (embedded != null) {
+            // A pending fallback must not overwrite artwork supplied by the player.
+            if (job != null) { clear(); key = nextKey }
+            refreshRequested = false
             cached=embedded
             if (reportedSource != "metadata" && CarUiCaster.running) HyperCarRepo.log("MUSIC-ART: app=$pkg source=metadata bitmap=${embedded.width}x${embedded.height}")
             reportedSource="metadata"

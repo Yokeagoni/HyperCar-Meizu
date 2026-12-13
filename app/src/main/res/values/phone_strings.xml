@@ -219,6 +219,8 @@
     <string name="phone_guide_open_profiles">"View the head unit profile guide"</string>
     <string name="phone_projection_apps">"Projection apps"</string>
     <string name="phone_projection_apps_hint">"Available in the HyperCar interface. Selected apps appear under More apps on the head unit."</string>
+    <string name="phone_custom_music_apps">"Custom music apps"</string>
+    <string name="phone_custom_music_apps_hint">"Select installed music players to add to the HyperCar music card and More apps. Playback controls require Android MediaSession support. Built-in players remain available."</string>
     <string name="phone_projection_apps_search">"Search by app or package name"</string>
     <string name="phone_loading_installed_apps">"Loading installed apps…"</string>
     <string name="phone_projection_apps_load_failed">"Could not read the app list. Close this dialog and try again."</string>

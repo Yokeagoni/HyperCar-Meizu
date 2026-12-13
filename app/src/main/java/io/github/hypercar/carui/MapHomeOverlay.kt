@@ -271,14 +271,22 @@ internal class MapHomeOverlay(
 
     @Synchronized override fun close() {
         closed = true
-        if (observingLocale) {
-            context.applicationContext.unregisterComponentCallbacks(localeChanges)
-            observingLocale = false
+        fun release(label: String, action: () -> Unit) {
+            runCatching(action).onFailure {
+                android.util.Log.w("HyperCar", "CARUI-MAP: overlay $label cleanup failed", it)
+            }
         }
-        scope.cancel()
-        main.removeCallbacks(hide)
-        bridge.close()
+        if (observingLocale) {
+            observingLocale = false
+            release("locale callback") { context.applicationContext.unregisterComponentCallbacks(localeChanges) }
+        }
+        release("tasks") { scope.cancel() }
+        release("hide callback") { main.removeCallbacks(hide) }
+        release("renderer") { bridge.close() }
         input = null
         shownCall = null
+        focused = null
+        call = null
+        callFocus = null
     }
 }

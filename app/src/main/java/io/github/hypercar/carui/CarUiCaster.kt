@@ -836,13 +836,20 @@ object CarUiCaster {
         preserveAudioRecovery: Boolean = false,
     ) {
         if (!keepAudio) release("audio") { CarAudioCapture.stop(resetRecovery = !preserveAudioRecovery) }
-        if (!running && displayId < 0 && caster == null) return
+        // A partial display startup can own resources before running is set.
+        if (!running && displayId < 0 && caster == null && privateHome == null &&
+            shellHomeDisplayId < 0 && displayService == null && touchListener == null && cpuLock == null) {
+            videoEncoding = null
+            encoderTargetFps = 0
+            return
+        }
         // Await surface detachment before destroying encoders; keep the map/navigation alive.
         release("map") { MapController.stop() }
-        if (touchListener != null) release("touch") {
-            touchListener?.retire()
-            touchListener = null
-            RustCoreBridge.setTouchListener(null)
+        val retiredTouch = touchListener
+        touchListener = null
+        if (retiredTouch != null) {
+            release("touch gesture") { retiredTouch.retire() }
+            release("touch callback") { RustCoreBridge.setTouchListener(null) }
         }
         privateHome?.let { home -> release("private home") { withContext(NonCancellable + Dispatchers.Main.immediate) { home.close() } } }
         privateHome = null
@@ -858,6 +865,8 @@ object CarUiCaster {
         caster = null
         running = false
         videoEncoding = null
+        encoderTargetFps = 0
+        privateFallbackTicket = -1L
 
         release("wake lock") { cpuLock?.takeIf { it.isHeld }?.release() }
         cpuLock = null

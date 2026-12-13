@@ -31,17 +31,24 @@ import androidx.compose.ui.unit.dp
 import io.github.hypercar.R
 import io.github.hypercar.carui.CarUiSettings
 import io.github.hypercar.carui.ProjectionApps
+import io.github.hypercar.carui.MusicApps
 import io.github.hypercar.ui.theme.TextSecondary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ProjectionAppsDialog(onClose: () -> Unit) {
-    val selected = CarUiSettings.projectionPackages
+internal fun ProjectionAppsDialog(musicMode: Boolean = false, onClose: () -> Unit) {
+    val selected = if (musicMode) CarUiSettings.customMusicPackages else CarUiSettings.projectionPackages
     val context = LocalContext.current
     var search by rememberSaveable { mutableStateOf("") }
-    val loaded by produceState<Result<List<ProjectionApps.Candidate>>?>(null, context) {
-        value = withContext(Dispatchers.IO) { runCatching { ProjectionApps.candidates(context) } }
+    val loaded by produceState<Result<List<ProjectionApps.Candidate>>?>(null, context, musicMode) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val apps = ProjectionApps.candidates(context)
+                if (musicMode) apps.filter { MusicApps.isCustomCandidate(it.packageName, context.packageName) }
+                else apps
+            }
+        }
     }
     val candidates = loaded?.getOrNull()
     val unavailable = if (candidates == null) emptySet()
@@ -52,10 +59,10 @@ internal fun ProjectionAppsDialog(onClose: () -> Unit) {
         .sortedBy { it.packageName !in selected }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text(stringResource(R.string.phone_projection_apps)) },
+        title = { Text(stringResource(if (musicMode) R.string.phone_custom_music_apps else R.string.phone_projection_apps)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.phone_projection_apps_hint),
+                Text(stringResource(if (musicMode) R.string.phone_custom_music_apps_hint else R.string.phone_projection_apps_hint),
                     color = TextSecondary, style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.phone_projection_apps_search)) }, singleLine = true)
@@ -67,7 +74,8 @@ internal fun ProjectionAppsDialog(onClose: () -> Unit) {
                         items(visible, key = { it.packageName }) { app ->
                             val detail = if (app.packageName in unavailable) stringResource(R.string.phone_app_currently_unavailable) else app.packageName
                             ProjectionAppOption(app.label, detail, app.packageName in selected) {
-                                CarUiSettings.updateProjectionPackage(app.packageName, it)
+                                if (musicMode) CarUiSettings.updateCustomMusicPackage(context, app.packageName, it)
+                                else CarUiSettings.updateProjectionPackage(app.packageName, it)
                             }
                         }
                     }

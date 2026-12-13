@@ -149,6 +149,7 @@ fun SettingsScreen(
     var electricProfile by rememberSaveable { mutableStateOf(ElectricVehicleProfile.Yadea.name) }
     val pickerState = rememberSaveableStateHolder()
     var showProjectionApps by rememberSaveable { mutableStateOf(false) }
+    var showCustomMusicApps by rememberSaveable { mutableStateOf(false) }
     val target = remember(SettingsRevision.value) { SettingsStore.projectionTarget }
     val page = SettingsPage.entries.firstOrNull { it.name == pageName } ?: SettingsPage.Main
     fun open(destination: SettingsPage) { pageName = destination.name }
@@ -195,6 +196,10 @@ fun SettingsScreen(
                                 showProjectionApps = true
                             }
                             HorizontalDivider(color = StrokeGlass.copy(alpha = 0.5f))
+                            SettingsMenuItem(stringResource(R.string.phone_custom_music_apps), stringResource(R.string.phone_selected_apps_count, CarUiSettings.customMusicPackages.size)) {
+                                showCustomMusicApps = true
+                            }
+                            HorizontalDivider(color = StrokeGlass.copy(alpha = 0.5f))
                             SettingsMenuItem(stringResource(R.string.phone_appearance), stringResource(R.string.phone_appearance_settings_summary)) { open(SettingsPage.Appearance) }
                             HorizontalDivider(color = StrokeGlass.copy(alpha = 0.5f))
                             SettingsMenuItem(stringResource(R.string.phone_permissions_and_background), stringResource(R.string.phone_permission_settings_summary)) { open(SettingsPage.Permissions) }
@@ -236,6 +241,9 @@ fun SettingsScreen(
     }
     if (page == SettingsPage.Main && showProjectionApps) {
         ProjectionAppsDialog { showProjectionApps = false }
+    }
+    if (page == SettingsPage.Main && showCustomMusicApps) {
+        ProjectionAppsDialog(musicMode = true) { showCustomMusicApps = false }
     }
 }
 

@@ -152,7 +152,9 @@ private fun CarHomeContent(safe: DisplayRect, background: DisplayRect, drivingAr
         }
     }
     val locales = carStringResources().configuration.locales
-    var musicApps by remember(context, apps, locales) { mutableStateOf(MusicApps.installed(context)) }
+    var musicApps by remember(context, apps, locales, CarUiSettings.customMusicPackages) {
+        mutableStateOf(MusicApps.installed(context))
+    }
     var videoApps by remember(context, apps, locales) { mutableStateOf(ShortVideoApps.installed(context)) }
     val idlePlayer = MusicApps.idlePlayer(musicApps.map { it.packageName }, selectedPlayer, CarUiSettings.defaultMusicPackage)
     val displayedPackage = music.packageName.ifBlank { idlePlayer.orEmpty() }
@@ -172,13 +174,14 @@ private fun CarHomeContent(safe: DisplayRect, background: DisplayRect, drivingAr
         val currentLimits = CarReceiverUi.state.value.limits
         val shortVideo = ShortVideoApps.isSupported(app.packageName)
         if (fromAppsPage && currentLimits.nonMusicLists || !fromAppsPage && currentLimits.musicLists) return
-        if ((shortVideo || fromAppsPage) && !currentLimits.allowsProjection(app.packageName, dialer)) return
+        if ((shortVideo || fromAppsPage || !MusicApps.isKnownPlayer(app.packageName)) &&
+            !currentLimits.allowsProjection(app.packageName, dialer)) return
         CarReceiverUi.showDestination(null)
         musicPicker = false
         MusicUiState.appView = false
         if (shortVideo) {
             MusicBridge.pauseForShortVideo()
-        } else if (MusicApps.isKnownPlayer(app.packageName)) {
+        } else if (MusicApps.isSelectablePlayer(app.packageName)) {
             MusicBridge.selectPackage(context, app.packageName, launchOnPhone = !fromAppsPage)
         }
         if (shortVideo || fromAppsPage) {
@@ -395,7 +398,8 @@ private fun CarHomeContent(safe: DisplayRect, background: DisplayRect, drivingAr
                         expandedMedia = false
                         selectProjection(null)
                         when {
-                            limits.blockMusicApp -> {
+                            limits.blockMusicApp || (displayedPackage.isNotBlank() &&
+                                !MusicApps.isKnownPlayer(displayedPackage) && limits.elements.isNotEmpty()) -> {
                                 musicPicker = false
                                 CarReceiverUi.showDestination(CarUiDestination.NOW_PLAYING)
                             }
@@ -468,7 +472,8 @@ private fun CarHomeContent(safe: DisplayRect, background: DisplayRect, drivingAr
                 } else if (apps && !limits.nonMusicLists) {
                     val selected = CarUiSettings.projectionPackages
                     val customApps = remember(context, selected, CarUiSettings.defaultMap, locales) { ProjectionApps.installed(context, selected) }
-                    val media = (musicApps + videoApps + customApps).filter { limits.allowsProjection(it.packageName, dialer) }
+                    val media = (musicApps + videoApps + customApps).distinctBy { it.packageName }
+                        .filter { limits.allowsProjection(it.packageName, dialer) }
                     AppsPage(Modifier.weight(1f), media,
                         onSettings = { settings = true }, onAbout = { about = true },
                         onMapSelected = { apps = false }, onMediaSelected = { selectMediaApp(it, fromAppsPage = true) })
@@ -754,7 +759,10 @@ private fun MusicCard(
         else listOf(Color(0xFFD6E5F5), Color(0xFFF1F7FE), Color(0xFFE4EFFA))))) {
         // **音乐 App 直接显示在这张卡片里**（2026-11-01）：打开后可直接在车机上操作它的
         // 音乐应用界面/设置；右上角关闭按钮收起、回到常规音乐卡。画面来自音乐虚显，触摸经 shell 注入。
-        if (projection != null || (MusicUiState.appView && !limits.blockMusicApp)) {
+        // User-added apps do not inherit the built-in players' external UI allowances.
+        val allowMusicAppView = !limits.blockMusicApp &&
+            (MusicApps.isKnownPlayer(music.packageName) || limits.elements.isEmpty())
+        if (projection != null || (MusicUiState.appView && allowMusicAppView)) {
             if (projection != null) {
                 key(projection) {
                     ProjectedMediaPanel(projection, Modifier.fillMaxSize(), interactive = projectionInteractive, onClose = onCloseProjection)
@@ -796,7 +804,7 @@ private fun MusicCard(
                 Color(0xFFF2F7FD).copy(alpha = .86f), Color(0xFFF2F7FD).copy(alpha = .95f)))
         }))
         // **右上角 ⤢**（2026-11-01）：在卡片内打开音乐 App（原来放在应用名旁边，位置不直观）
-        if (music.packageName.isNotBlank() && !limits.blockMusicApp) {
+        if (music.packageName.isNotBlank() && allowMusicAppView) {
             Box(
                 Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 10.dp).size(34.dp)
                     .clip(CircleShape).background(ink.copy(alpha = .10f))
@@ -1006,7 +1014,7 @@ private fun AppsPage(
                 }
                 mediaApps.forEach { app ->
                     key(app.packageName) {
-                        AppTile(bitmap = app.icon, fallback = if (MusicApps.isKnownPlayer(app.packageName))
+                        AppTile(bitmap = app.icon, fallback = if (MusicApps.isSelectablePlayer(app.packageName))
                             Icons.Rounded.MusicNote else Icons.Rounded.PlayArrow,
                             color = CarCard, label = app.label,
                             onClickLabel = carString(R.string.car_open_app, app.label)) {

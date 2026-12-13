@@ -119,4 +119,35 @@ class SessionResourceLifecycleTest {
         pending.cancel(); runCurrent()
         assertFalse(live)
     }
+
+    @Test fun cancellingDisplayCleanupDoesNotInterruptRelease() = runTest {
+        val lifecycle = SessionResourceLifecycle()
+        lifecycle.start(lifecycle.ticket(), { true }, {}) { Unit }
+        val release = CompletableDeferred<Unit>()
+        var freed = false
+        val retired = lifecycle.retire()
+        val stop = async { lifecycle.stop(retired) { release.await(); freed = true } }
+        runCurrent()
+        stop.cancel()
+        release.complete(Unit)
+        runCurrent()
+        assertTrue(freed)
+    }
+
+    @Test fun creationErrorSurvivesCleanupError() = runTest {
+        val lifecycle = SessionResourceLifecycle()
+        var calls = 0
+        val startup = IllegalStateException("creation failed")
+        val cleanup = IllegalStateException("cleanup failed")
+        try {
+            lifecycle.start(lifecycle.ticket(), { true }, {
+                if (++calls == 2) throw cleanup
+            }) { throw startup }
+            fail("failure expected")
+        } catch (error: IllegalStateException) {
+            assertSame(startup, error)
+            assertSame(cleanup, error.suppressed.single())
+        }
+    }
+
 }

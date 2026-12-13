@@ -33,7 +33,9 @@ import io.github.hypercar.R
 @Composable
 fun CarSettingsPage(modifier: Modifier = Modifier, musicListsAllowed: Boolean = true, onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val installed = remember(context, carStringResources().configuration.locales) { MusicApps.installed(context) }
+    val installed = remember(context, carStringResources().configuration.locales, CarUiSettings.customMusicPackages) {
+        MusicApps.installed(context)
+    }
     val maps = MapApps.installed(context)
     val selectedMap = MapApps.resolve(CarUiSettings.defaultMap, maps)
     var musicPicker by remember { mutableStateOf(false) }

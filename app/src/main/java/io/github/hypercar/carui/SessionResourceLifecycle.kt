@@ -27,7 +27,12 @@ internal class SessionResourceLifecycle {
                     cleanup(); owner = -1L; null
                 }
             } catch (error: Throwable) {
-                withContext(NonCancellable) { cleanup() }; owner = -1L
+                try {
+                    withContext(NonCancellable) { cleanup() }
+                    owner = -1L
+                } catch (cleanupError: Throwable) {
+                    if (cleanupError !== error) error.addSuppressed(cleanupError)
+                }
                 throw error
             }
         }
@@ -40,6 +45,9 @@ internal class SessionResourceLifecycle {
 
     suspend fun stop(retired: Long, cleanup: suspend () -> Unit) = changes.withLock {
         // A newer start can acquire the mutex before a queued stop. Never tear it down.
-        if (owner < retired) { cleanup(); owner = -1L }
+        if (owner < retired) {
+            withContext(NonCancellable) { cleanup() }
+            owner = -1L
+        }
     }
 }

@@ -292,18 +292,24 @@ object CarAudioCapture {
     }
 
     private fun retireLocked(current: Pump) {
-        current.navigation?.let {
-            it.close()
-            RustCoreBridge.nativeResetNavigationAudio()
+        if (pump !== current) return
+        // Close the navigation segment before revoking its owner: close() sends the final stop.
+        fun release(label: String, action: () -> Unit) {
+            runCatching(action).onFailure { HyperCarRepo.log("CARUI-AUDIO: $label cleanup failed: ${it.message}") }
         }
+        release("navigation") { current.navigation?.close() }
         current.live.set(false)
-        current.callMonitor?.cancel()
-        if (pump === current) {
-            pump = null
-            navigationCapturePath = 0
-        }
-        current.inputs.forEach { runCatching { it.close() } }
-        runCatching { SpikeShell.stopAudioCapture() }
+        current.monitorEpoch++
+        pump = null
+        navigationCapturePath = 0
+        release("call monitor") { current.callMonitor?.cancel() }
+        current.callMonitor = null
+        if (current.navigation != null) release("navigation reset") { RustCoreBridge.nativeResetNavigationAudio() }
+        current.navigation = null
+        current.mediaFrames = 0
+        current.mediaHadSignal = false
+        current.inputs.forEach { input -> release("input") { input.close() } }
+        release("shell capture") { SpikeShell.stopAudioCapture() }
     }
 
     @Synchronized
@@ -311,6 +317,6 @@ object CarAudioCapture {
         wanted = false
         pump?.let(::retireLocked)
         recovery.onCaptureStopped(resetRecovery)
-        HyperCarRepo.log("CARUI-AUDIO: stopped; playback routing restored")
+        HyperCarRepo.log("CARUI-AUDIO: local capture retired; system playback route not verified")
     }
 }
