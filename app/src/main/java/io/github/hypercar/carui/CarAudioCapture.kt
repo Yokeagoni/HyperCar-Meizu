@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.telephony.TelephonyManager
 import io.github.hypercar.core.RustCoreBridge
 import io.github.hypercar.session.HyperCarRepo
+import io.github.hypercar.settings.SettingsStore
 import io.github.hypercar.spike.IPlaybackMediaRefreshAdmission
 import io.github.hypercar.spike.SpikeShell
 import java.io.DataInputStream
@@ -65,6 +66,13 @@ object CarAudioCapture {
 
     @Synchronized
     fun start(context: Context, externalSink: ((ShortArray, Int, Int) -> Unit)? = null) {
+        // Only the explicitly selected local profile opts out. An independent audio
+        // sink is a different consumer and must not be stopped by this preference.
+        if (LocalProfileOptions.phonePlaybackOnly(SettingsStore.headUnitProfileId, externalSink != null)) {
+            if (pump?.externalSink == null) stop()
+            HyperCarRepo.log("CARUI-AUDIO: local playback preference; no new playback capture")
+            return
+        }
         wanted = true
         pump?.let {
             if (it.externalSink !== externalSink) {

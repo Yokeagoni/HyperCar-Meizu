@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.hypercar.R
 import io.github.hypercar.session.HyperCarRepo
+import io.github.hypercar.settings.SettingsStore
 import io.github.hypercar.shizuku.ShizukuTools
 import io.github.hypercar.spike.IMapCardTouchAdmission
 import io.github.hypercar.spike.MapCompat
@@ -27,6 +28,11 @@ import kotlinx.coroutines.sync.withLock
 object MapPreview {
     private var appContext: android.content.Context? = null
     @Volatile private var activeProvider: MapProvider? = null
+    private var activePublicBaidu = false
+    private fun nativeMapInterface(provider: MapProvider): Boolean =
+        provider.usesCarInterface && !activePublicBaidu
+    private fun wantsPublicBaidu(provider: MapProvider?): Boolean =
+        LocalProfileOptions.publicBaiduLauncher(SettingsStore.headUnitProfileId, provider?.id)
     fun init(context: android.content.Context) { appContext = context.applicationContext }
     private var compatProvider: MapProvider? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -241,13 +247,16 @@ object MapPreview {
         parkedMapCheck?.cancel()
         clearMapOutputs()
         val provider = appContext?.let { MapApps.selected(it) }
+        val publicBaidu = wantsPublicBaidu(provider)
         if (activeProvider != null && activeProvider != provider) releaseMapTask()
+        else if (activeProvider != null && activePublicBaidu != publicBaidu) releaseMapTask(terminateProvider = false)
+        activePublicBaidu = publicBaidu
         val result = SpikeShell.prepareProjection(provider?.let(::displayName).orEmpty())
         check(result.startsWith("OK")) { result }
         val retainedId = Regex("id=(-?\\d+)").find(result)?.groupValues?.get(1)?.toInt() ?: -1
         if (retainedId != displayId) {
             presentation = null
-            carMode = retainedId > 0 && provider?.usesCarInterface == true
+            carMode = retainedId > 0 && provider?.let(::nativeMapInterface) == true
             displayAlwaysUnlocked = false
         }
         mapDisplay = ProjectionDisplay(ticket, retainedId)
@@ -401,6 +410,11 @@ object MapPreview {
                 val restarted = if (provider == MapProvider.AMAP) {
                     val entry = if (carMode) AmapEntry.CAR_MAP else AmapEntry.PHONE_LAUNCHER
                     SpikeShell.startAmapActivity(id, layout, entry, ::canRun).startsWith("OK")
+                } else if (activePublicBaidu) {
+                    val context = appContext ?: return@withLock false
+                    withContext(Dispatchers.Main.immediate) {
+                        canRun() && PublicMapLauncher.launch(context, provider, id).startsWith("OK")
+                    }
                 } else {
                     val result = ShizukuTools.exec(resumeMapCommand(provider, id, layout, carMode), 3_000, ::canRun)
                     result.ok && !result.err.contains("Error") && !result.out.contains("Error")
@@ -527,8 +541,11 @@ object MapPreview {
         val context = appContext ?: throw CarUiTextError(CarUiText(R.string.car_map_uninitialized), null)
         val provider = MapApps.selected(context) ?: throw CarUiTextError(CarUiText(R.string.car_map_install), context)
         checkMap(recoveringProvider == null || recoveringProvider == provider && activeProvider == provider) { CarUiText(R.string.car_map_source_changed) }
+        val publicBaidu = wantsPublicBaidu(provider)
         if (activeProvider != null && activeProvider != provider) releaseMapTask()
+        else if (activeProvider != null && activePublicBaidu != publicBaidu) releaseMapTask(terminateProvider = false)
         activeProvider = provider
+        activePublicBaidu = publicBaidu
         HyperCarRepo.log("MAP-SCENE: request provider=${provider.id} display=$displayId from=$presentation to=$nextPresentation size=${w}x$h carMode=$carMode fullscreen=$fullscreen")
         checkMap(canStart?.invoke() != false) { CarUiText(R.string.car_map_recovery_cancelled) }
         if (displayId > 0) {
@@ -553,7 +570,7 @@ object MapPreview {
                 attachedOutput = ProjectionOutput(mapDisplay, nextPresentation, beganAt, displayAlwaysUnlocked)
                 _status.value = null
                 MapDiagnostics.start(context, provider, displayId, nextPresentation, carMode)
-                if (provider.usesCarInterface) runCatching {
+                if (nativeMapInterface(provider)) runCatching {
                     io.github.hypercar.navigation.AmapLinkProbe.start(context, mapStarted = true)
                 }
                 HyperCarRepo.log("CARUI-PREVIEW: 复用地图任务 $update presentation=$presentation")
@@ -580,6 +597,10 @@ object MapPreview {
                 else -> AmapEntry.PHONE_LAUNCHER
             }
             SpikeShell.startAmapActivity(id, nextPresentation, entry, ::current)
+        } else if (activePublicBaidu) {
+            withContext(Dispatchers.Main.immediate) {
+                if (current()) PublicMapLauncher.launch(context, provider, id) else "SKIP stale display"
+            }
         } else {
             val command = if (recoveringProvider == null) provider.carLaunchCommand(id, nextPresentation, true)
                 else resumeMapCommand(provider, id, nextPresentation, carMode)
@@ -589,7 +610,7 @@ object MapPreview {
         }
         val started = launch.startsWith("OK")
         if (started) {
-            carMode = provider.usesCarInterface && (recoveringProvider == null || carMode)
+            carMode = nativeMapInterface(provider) && (recoveringProvider == null || carMode)
             presentation = nextPresentation
         } else if (launch.startsWith("SKIP")) {
             // ActivityManager was never called. A later attempt must launch on a fresh display.
@@ -615,13 +636,13 @@ object MapPreview {
             checkMap(current()) { CarUiText(R.string.car_map_recovery_cancelled) }
         }
         MapDiagnostics.start(context, provider, displayId, nextPresentation, carMode)
-        if (provider.usesCarInterface) runCatching {
+        if (nativeMapInterface(provider)) runCatching {
             io.github.hypercar.navigation.AmapLinkProbe.start(context, mapStarted = true)
         }
         bindMapOutputs(nextPresentation, w, h)
         attachedOutput = ProjectionOutput(mapDisplay, nextPresentation, beganAt, displayAlwaysUnlocked)
         HyperCarRepo.log("CARUI-PREVIEW: ${context.getString(provider.labelRes)}初次启动 display=$displayId carMode=$carMode ${w}x$h dpi=$mapDpi presentation=$presentation")
-        if (provider.usesCarInterface) HyperCarRepo.log("CARUI-PREVIEW: 自动巡航跟随${context.getString(provider.labelRes)}原生设置")
+        if (nativeMapInterface(provider)) HyperCarRepo.log("CARUI-PREVIEW: 自动巡航跟随${context.getString(provider.labelRes)}原生设置")
         _status.value = null
         return displayId
     }
@@ -635,13 +656,14 @@ object MapPreview {
         carMode = false
         presentation = null
         if (terminateProvider) {
-            activeProvider?.takeIf { it.usesCarInterface }?.let { provider ->
+            activeProvider?.takeIf(::nativeMapInterface)?.let { provider ->
                 ShizukuTools.exec("am force-stop ${provider.packageName}", 5000)
             }
             compatProvider?.let { MapCompat.disable(it.packageName) }
             compatProvider = null
         }
         activeProvider = null
+        activePublicBaidu = false
     }
 
     private inline fun checkMap(condition: Boolean, diagnostic: String? = null, message: () -> CarUiText) {
