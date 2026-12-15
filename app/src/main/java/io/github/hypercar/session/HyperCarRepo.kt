@@ -2186,6 +2186,11 @@ object HyperCarRepo {
             boundNetwork == null && retainedNetwork != null && joinedNetwork == retainedNetwork &&
                 retainedRequest?.requiresDifferentHotspot(it) == false
         }
+        // N01 (Jiuyin only): do not bind the system STA connection to the M752
+        // hotspot for ctrl broadcast; it would become the system default network
+        // and break other apps' internet. Only an owned app-local specifier
+        // network may be resumed here.
+        if (headUnitProfile.id == HeadUnitProfiles.JIUYIN_M752_ID && retainedNetwork == null) return
         val peer = id85InvitationPeer(attempt)
         val id85 = headUnitProfile.id == HeadUnitProfiles.BMW_ID85.id
         val selectedCar = if (id85) SettingsStore.targetCarMac else null
@@ -4516,6 +4521,11 @@ object HyperCarRepo {
         val network = boundNetwork ?: return null
         val caps = cm.getNetworkCapabilities(network) ?: return null
         if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null
+        // N01 (Jiuyin only): an invitation arriving on the system STA connection
+        // must not resurrect it as the session network.
+        if (headUnitProfile.id == HeadUnitProfiles.JIUYIN_M752_ID &&
+            wifiJoiner?.ownsLiveRequest(network) != true &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return null
         val link = cm.getLinkProperties(network) ?: return null
         val peer = runCatching { android.net.InetAddresses.parseNumericAddress(invite.host.substringBefore('%')) }.getOrNull() ?: return null
         val boundSsid = joinedSsid.takeIf { joinedNetwork == network }
@@ -4631,6 +4641,18 @@ object HyperCarRepo {
             matchingAssociation?.let { verifiedLincolnNetwork(it, it) }
                 ?: (bluetoothAssociation?.associated == true)
         } else matchingAssociation != null || bluetoothAssociation?.associated == true
+        // N01 (Jiuyin only): reusing the system STA connection to the M752 hotspot
+        // makes that no-internet Wi-Fi the system default network, so maps and
+        // other apps lose internet even though cellular is validated. Force the
+        // app-local WifiNetworkSpecifier path instead; an already-owned specifier
+        // network (no INTERNET capability) is still reused as-is.
+        val jiuyinLocalOnly = headUnitProfile.id == HeadUnitProfiles.JIUYIN_M752_ID
+        if (jiuyinLocalOnly && reuse != null && wifiJoiner?.ownsLiveRequest(reuse) != true &&
+            cm.getNetworkCapabilities(reuse)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true) {
+            log("N01: JIUYIN skip system Wi-Fi reuse; use app-local network so cellular stays the internet default")
+            reuse = null
+            protectedSameAssociation = false
+        }
         val replacingCredentials: Boolean
         autoConnectChanges.lock()
         try {
@@ -4788,7 +4810,8 @@ object HyperCarRepo {
                 },
                 alreadyAssociated = {
                     ensureCurrent()
-                    if (replacingCredentials) null
+                    if (headUnitProfile.id == HeadUnitProfiles.JIUYIN_M752_ID) null
+                    else if (replacingCredentials) null
                     else {
                         val association = awaitBluetoothHotspotNetwork(context, endpoint, attempt) { !credentialsSuperseded() }
                         matchingAfterScan = association.network
@@ -4798,7 +4821,9 @@ object HyperCarRepo {
                 },
                 verifiedFallback = { allowShell ->
                     ensureCurrent()
-                    if (replacingCredentials) null else reusableCarNetwork(context, endpoint, allowShell = allowShell)
+                    if (replacingCredentials ||
+                        headUnitProfile.id == HeadUnitProfiles.JIUYIN_M752_ID) null
+                    else reusableCarNetwork(context, endpoint, allowShell = allowShell)
                 },
                 credentialsCurrent = { !credentialsSuperseded() }) {
                 ensureCurrent()
@@ -4810,7 +4835,14 @@ object HyperCarRepo {
         } else null
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         ensureCurrent()
-        val effective = network ?: if (replacingCredentials || credentialsSuperseded()) null else {
+        val effective = network ?: if (replacingCredentials || credentialsSuperseded()) null else if (
+            headUnitProfile.id == HeadUnitProfiles.JIUYIN_M752_ID) {
+            // N01: never silently fall back to the system Wi-Fi connection; that
+            // restores projection but breaks other apps' internet. Fail visibly
+            // so the saved hotspot can be forgotten and the specifier retried.
+            log("N01: JIUYIN app-local join failed; not falling back to system Wi-Fi (forget the saved car hotspot in system Wi-Fi settings)")
+            null
+        } else {
             if (lincoln) {
                 matchingAfterScan = awaitBluetoothHotspotNetwork(context, endpoint, attempt) { !credentialsSuperseded() }.network
             }

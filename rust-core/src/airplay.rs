@@ -188,6 +188,12 @@ pub async fn negotiate(
 
 const MIGRATION_KEY_UNAVAILABLE: &str = "legacy pairing migration: no attributable receiver key";
 
+/// R01 gate: only the Jiuyin M752 (ephemeral receiver identity) may recover from
+/// a rejected receiver proof by re-pairing; every other profile hard-fails.
+fn jiuyin_identity_rotation_repair(jiuyin_wire_compat: bool, error: &str) -> bool {
+    jiuyin_wire_compat && error == crate::pairing::RECEIVER_PROOF_REJECTED
+}
+
 async fn should_retry_legacy_pairing(
     error: Option<&str>,
     cleanup: &mut Option<crate::negotiation_cleanup::NegotiationCleanup>,
@@ -324,6 +330,13 @@ async fn negotiate_connection(
         channel.trace_id(), verification_key.as_ref().map_or_else(|| "none".to_owned(), receiver_key_fingerprint),
         receiver_info_key_diagnostics(early_info_available.then_some(&info), verification_key.as_ref())));
     let mut migration_proof = None;
+    // R01: the M752 regenerates its AirPlay receiver identity (id + ed25519 key)
+    // across boots, so a pin from a previous boot can never verify again. When
+    // that happens we re-pair exactly once through the supported pair-setup flow
+    // (M6 signature is still checked, then pair-verify with the new key) instead
+    // of failing every retry with the stale pin. Jiuyin only; other receivers
+    // keep hard pinning.
+    let mut jiuyin_identity_rotated = false;
     emit_auth_log(&format!("PAIR-EVIDENCE: 本机身份=存在 本车凭证={} 曾成功会话={} 来源={}；凭证仅是本地历史，仍须 verify 通过", paired_before, p.receiver_previously_connected,
         if p.receiver_id.is_some() { "蓝牙车机身份" } else { "公钥/IP兼容键" }));
     emit_auth_log(&format!(
@@ -356,7 +369,13 @@ async fn negotiate_connection(
                 if p.m2pro_bluetooth_handoff { m2pro_receiver = Some(keys.receiver); }
             }
             Err(e) => {
-                if e == crate::pairing::RECEIVER_PROOF_REJECTED { return Err(e); }
+                if e == crate::pairing::RECEIVER_PROOF_REJECTED {
+                    if !jiuyin_identity_rotation_repair(p.jiuyin_wire_compat, &e) {
+                        return Err(e);
+                    }
+                    jiuyin_identity_rotated = true;
+                    emit_auth_log("PAIR: JIUYIN receiver identity rotated since last boot; re-pairing once via pair-setup, stale pin will be replaced only after M6 + pair-verify succeed");
+                }
                 emit_auth_log(&format!(
                     "PAIR: pair-verify 未通过（{e}）——按真 iPhone 逻辑先做 pair-setup 注册本机"
                 ));
@@ -384,7 +403,8 @@ async fn negotiate_connection(
             let mut transport = RtspTransport::new(&channel, p.jiuyin_wire_compat);
             match PairSetupClient::run(&identity, &mut transport, &pair_log) {
                 Ok(public_key) => {
-                    if verification_key.is_some_and(|saved| saved != public_key) {
+                    if !jiuyin_identity_rotated
+                        && verification_key.is_some_and(|saved| saved != public_key) {
                         return Err("pair-setup: saved receiver public key mismatch".into());
                     }
                     emit_auth_log("PAIR: ✓ pair-setup 完成（长期公钥已交换）");
@@ -423,7 +443,11 @@ async fn negotiate_connection(
 
         if !pairing_unsupported {
             let mut transport = RtspTransport::new(&channel, p.jiuyin_wire_compat);
-            let key = verification_key.or(pair_setup_key.map(|(_, key)| key));
+            let key = if jiuyin_identity_rotated {
+                pair_setup_key.map(|(_, key)| key)
+            } else {
+                verification_key.or(pair_setup_key.map(|(_, key)| key))
+            };
             match PairVerifyClient::run(&identity, &mut transport, key.as_ref(), &pair_log) {
                 Ok(keys) => {
                     channel.set_cipher(ControlCipher::new(keys.read_key, keys.write_key));
@@ -2316,6 +2340,13 @@ mod shutdown_tests {
         drop(writer);
         assert!(!request.await.unwrap());
         assert!(tokio::time::timeout(Duration::from_millis(40), peer.read(&mut [0])).await.is_err());
+    }
+    #[test]
+    fn jiuyin_identity_rotation_repair_is_jiuyin_only() {
+        let rejected = crate::pairing::RECEIVER_PROOF_REJECTED;
+        assert!(jiuyin_identity_rotation_repair(true, rejected));
+        assert!(!jiuyin_identity_rotation_repair(false, rejected));
+        assert!(!jiuyin_identity_rotation_repair(true, "pair-verify M2 缺少 publicKey"));
     }
     #[test]
     fn m2pro_wifi_reconnect_requires_the_same_airplay_identity_and_saved_key() {
