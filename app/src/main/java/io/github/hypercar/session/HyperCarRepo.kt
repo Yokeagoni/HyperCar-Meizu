@@ -642,6 +642,11 @@ object HyperCarRepo {
     // 车机侧链路断开（ACL 掉、AirPlay 会话结束、车机重启）后自动重新建链，
     // 不需要用户去点「连接」。用户主动断开时置 userDisconnectRequested，不再重连。
     private var reconnectJob: Job? = null
+    // Jiuyin M752 drops the first session right after re-pairing on a fresh
+    // boot (iAP2/BT link reset, video write fails seconds after RECORD);
+    // the next verify-fast-path session is stable. Allow one automatic
+    // continuation of the user's manual session for that first drop.
+    @Volatile private var jiuyinFirstDropRetryUsed = false
     private var sessionUiJob: Job? = null
     @Volatile private var sessionCarSource = "car_ui"
     @Volatile private var sessionCallAudioEnabled = false
@@ -1304,6 +1309,7 @@ object HyperCarRepo {
         reconnectBudget.start(PairingEvidence.canvasKey(profile.id, wifiRetry?.peer) ?: knownWifiReceiver ?:
             wifiReceiverKey()?.let { "${profile.id}:$it" }, manual = source == "manual")
         sessionHadLink = false
+        if (source == "manual") jiuyinFirstDropRetryUsed = false
         roundSessionBaseline = iap2?.sessionStartCount ?: 0
         sessionCarSource = SettingsStore.carSource
         val carWithProvider = if (sessionCarSource == "carwith") StartupRequirements.carWithSourceProvider(context) else null
@@ -4023,7 +4029,23 @@ object HyperCarRepo {
 
     /** Bounded recovery continues through failed retries, replenished only by stable video. */
     private fun scheduleAutoReconnect(reason: String, hadLink: Boolean, receiver: String?, wifiRetry: WifiRetryTarget? = null) {
-        if (!automaticConnectionAllowed || userDisconnectRequested) return
+        if (userDisconnectRequested) return
+        if (!automaticConnectionAllowed) {
+            val jiuyinFirstDrop = headUnitProfile.id == HeadUnitProfiles.JIUYIN_M752_ID && hadLink &&
+                !jiuyinFirstDropRetryUsed && reason.contains("屏幕流写失败")
+            if (!jiuyinFirstDrop) return
+            jiuyinFirstDropRetryUsed = true
+            val ctx = appContext() ?: return
+            val owner = connectionAttemptId
+            reconnectJob?.cancel()
+            reconnectJob = scope.launch {
+                log("RECONNECT: 九音开机首连断开（$reason）——3s 后自动续连一次")
+                delay(3_000)
+                if (connectionAttemptId != owner || userDisconnectRequested || hasCurrentSession) return@launch
+                requestConnect(ctx, manual = true, source = "jiuyin-first-drop-retry")
+            }
+            return
+        }
         val ctx = appContext() ?: return
         if (wifiRetry != null && !canRetryWifi(wifiRetry)) return
         val retry = reconnectBudget.failed(PairingEvidence.canvasKey(HeadUnitProfiles.BMW_ID85.id, wifiRetry?.peer) ?: receiver,

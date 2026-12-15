@@ -598,6 +598,14 @@ object MapPreview {
             }
             SpikeShell.startAmapActivity(id, nextPresentation, entry, ::current)
         } else if (activePublicBaidu) {
+            // Public Baidu Maps is portrait-locked; without the orientation
+            // compat override it renders as a portrait strip on the landscape
+            // car display. Enable before launch (compat kills the app) and
+            // let releaseMapTask disable it again.
+            if (compatProvider != provider) {
+                compatProvider = provider
+                HyperCarRepo.log("CARUI-PREVIEW: ${MapCompat.enable(provider.packageName)}")
+            }
             withContext(Dispatchers.Main.immediate) {
                 if (current()) PublicMapLauncher.launch(context, provider, id) else "SKIP stale display"
             }
