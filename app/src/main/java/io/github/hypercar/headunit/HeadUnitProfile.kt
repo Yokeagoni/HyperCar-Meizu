@@ -116,7 +116,7 @@ data class HeadUnitProfile(
     }
 
     internal val badgeKey: String get() = when {
-        id == HeadUnitProfiles.MOTORCYCLE_ID -> id
+        id == HeadUnitProfiles.MOTORCYCLE_ID || id == HeadUnitProfiles.JIUYIN_M752_ID -> id
         listing.brandId.isNotBlank() -> listing.brandId
         else -> "$id $label"
     }

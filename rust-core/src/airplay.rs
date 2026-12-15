@@ -530,7 +530,7 @@ async fn negotiate_connection(
             key, mfi: p.jiuyin_wire_compat || box_bootstrap || p.mbux_screen_bootstrap || saved_pin.as_ref().is_some_and(|pin| pin.mfi),
         });
         if pin != saved_pin || !std::path::Path::new(&paired_marker).exists() {
-            save_pairing_marker(std::path::Path::new(&paired_marker), pin.as_ref())?;
+            save_pairing_marker(std::path::Path::new(&paired_marker), pin.as_ref(), jiuyin_identity_rotated)?;
             if let Some(pin) = &pin {
                 emit_auth_log(&format!("PAIR: receiver key RTSP#{} stage=pin_stored key_fp={} {}", channel.trace_id(),
                     receiver_key_fingerprint(&pin.key),
@@ -3741,7 +3741,7 @@ mod display_size_tests {
     fn receiver_key_diagnostics_correlate_the_saved_pin_and_info_without_exposing_keys() {
         let path = std::env::temp_dir().join(format!("hypercar-pair-diagnostics-{}", uuid::Uuid::new_v4()));
         let original = PairingPin { key: [0x42; 32], mfi: false };
-        save_pairing_marker(&path, Some(&original)).unwrap();
+        save_pairing_marker(&path, Some(&original), false).unwrap();
         let bytes_before = std::fs::read(&path).unwrap();
         let saved = read_pairing_pin(&path).unwrap().unwrap();
         let key_fp = receiver_key_fingerprint(&original.key);
@@ -3771,15 +3771,19 @@ mod display_size_tests {
     #[test]
     fn a_legacy_pairing_marker_does_not_grant_an_mfi_exception() {
         let path = std::env::temp_dir().join(format!("hypercar-pair-{}", uuid::Uuid::new_v4()));
-        save_pairing_marker(&path, None).unwrap();
+        save_pairing_marker(&path, None, false).unwrap();
         assert!(read_pairing_pin(&path).unwrap().is_none());
         for mfi in [false, true] {
             let pin = PairingPin { key: [17; 32], mfi };
-            save_pairing_marker(&path, Some(&pin)).unwrap();
+            save_pairing_marker(&path, Some(&pin), false).unwrap();
             assert!(read_pairing_pin(&path).unwrap().as_ref() == Some(&pin));
         }
-        assert!(save_pairing_marker(&path, Some(&PairingPin { key: [99; 32], mfi: true })).is_err());
-        save_pairing_marker(&path, Some(&PairingPin { key: [17; 32], mfi: false })).unwrap();
+        assert!(save_pairing_marker(&path, Some(&PairingPin { key: [99; 32], mfi: true }), false).is_err());
+        // Jiuyin re-pair path: verified rotation may replace the stale pin.
+        save_pairing_marker(&path, Some(&PairingPin { key: [99; 32], mfi: true }), true).unwrap();
+        assert_eq!(read_pairing_pin(&path).unwrap().unwrap().key, [99; 32]);
+        save_pairing_marker(&path, Some(&PairingPin { key: [17; 32], mfi: true }), true).unwrap();
+        save_pairing_marker(&path, Some(&PairingPin { key: [17; 32], mfi: false }), false).unwrap();
         assert!(read_pairing_pin(&path).unwrap().unwrap().mfi);
         std::fs::write(&path, b"truncated").unwrap();
         assert!(read_pairing_pin(&path).is_err());
@@ -4328,14 +4332,18 @@ fn read_pairing_pin(path: &std::path::Path) -> Result<Option<PairingPin>, String
     }
 }
 
-fn save_pairing_marker(path: &std::path::Path, pin: Option<&PairingPin>) -> Result<(), String> {
+fn save_pairing_marker(path: &std::path::Path, pin: Option<&PairingPin>, allow_key_rotation: bool) -> Result<(), String> {
     static WRITE_LOCK: Mutex<()> = Mutex::new(());
     let _lock = WRITE_LOCK.lock();
     if let Some(current) = read_pairing_pin(path)? {
-        let Some(proposed) = pin.filter(|proposed| proposed.key == current.key) else {
+        // Jiuyin M752 rotates its receiver identity every boot. Replacement is
+        // allowed only on the re-pair path, where pair-setup M6 signature and
+        // pair-verify with the new key have already succeeded; every other
+        // profile keeps the hard pinning guard below.
+        let Some(proposed) = pin.filter(|proposed| proposed.key == current.key || allow_key_rotation) else {
             return Err("saved receiver key changed while pairing".into());
         };
-        if current.mfi || !proposed.mfi { return Ok(()); }
+        if proposed.key == current.key && (current.mfi || !proposed.mfi) { return Ok(()); }
     }
     let record = match pin {
         Some(pin) => serde_json::to_vec(pin).map_err(|e| e.to_string())?,

@@ -62,7 +62,7 @@ fun CarBrandBadge(badgeKey: String, label: String, modifier: Modifier = Modifier
     }
     val icon = when {
         badgeKey == HeadUnitPicker.ELECTRIC_VEHICLE_GROUP -> Icons.Rounded.ElectricScooter
-        badgeKey == HeadUnitProfiles.MOTORCYCLE_ID || badgeKey == HeadUnitProfiles.JIUYIN_M752_ID -> Icons.Rounded.TwoWheeler
+        badgeKey == HeadUnitProfiles.MOTORCYCLE_ID || badgeKey == HeadUnitProfiles.JIUYIN_M752_ID || identity == "jiuyin" -> Icons.Rounded.TwoWheeler
         brand == "desktop" -> Icons.Rounded.DesktopWindows
         brand == "generic" -> Icons.Rounded.DirectionsCar
         else -> null
