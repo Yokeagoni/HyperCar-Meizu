@@ -535,7 +535,7 @@ object CarUiCaster {
         // encoder got zero frames despite the screen wake lock acquired
         // after display creation. Wake the device via Shizuku BEFORE creating
         // the display, and keep nudging user activity while running.
-        runCatching { ShizukuTools.exec("input keyevent 224", 3000) }
+        runCatching { ShizukuTools.exec("input keyevent 224; svc power stayon true", 3000) }
         HyperCarRepo.log("CARUI: 已发送 WAKEUP 唤醒（建屏前）")
         var lastError: Exception? = null
         var encoder = ""
@@ -928,6 +928,7 @@ object CarUiCaster {
         cpuLock = null
         release("screen wake lock") { screenLock?.takeIf { it.isHeld }?.release() }
         screenLock = null
+        runCatching { ShizukuTools.exec("svc power stayon false", 3000) }
         HyperCarRepo.log("CARUI: 投屏已停止（地图任务与导航保留，首页显示/编码器已释放）")
     }
 
