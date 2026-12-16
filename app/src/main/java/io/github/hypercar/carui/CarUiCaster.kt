@@ -66,6 +66,7 @@ object CarUiCaster {
     private var privateFallbackTicket = -1L
     @Volatile private var displayService: IBinder? = null
     private var cpuLock: PowerManager.WakeLock? = null
+    private var screenLock: PowerManager.WakeLock? = null
     @Volatile private var independentFrameSink: ((ByteArray, Long, Int) -> Unit)? = null
     @Volatile private var independentPageChanged: (() -> Unit)? = null
     private val yadeaTouchGesture = CarTouchGesture()
@@ -597,6 +598,22 @@ object CarUiCaster {
                     acquire(2 * 60 * 60 * 1000L)
                 }
         }
+        // 2026-12-16: with the phone screen off, the shell virtual display
+        // reports state=OFF and the encoder receives zero frames (attempts
+        // 10-15: RECORD ok, frames=0, head unit shows nothing). Keep the
+        // display awake for the session; released with the CPU lock below.
+        runCatching {
+            @Suppress("DEPRECATION")
+            screenLock = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(
+                    PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "hypercar:carui-screen",
+                )
+                ?.apply {
+                    setReferenceCounted(false)
+                    acquire(2 * 60 * 60 * 1000L)
+                }
+        }
 
         videoEncoding = VideoEncodingSelection(requested, plan, c.encoderMode, configuredFps, realtimeGuaranteed)
         running = true
@@ -870,6 +887,8 @@ object CarUiCaster {
 
         release("wake lock") { cpuLock?.takeIf { it.isHeld }?.release() }
         cpuLock = null
+        release("screen wake lock") { screenLock?.takeIf { it.isHeld }?.release() }
+        screenLock = null
         HyperCarRepo.log("CARUI: 投屏已停止（地图任务与导航保留，首页显示/编码器已释放）")
     }
 

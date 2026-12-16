@@ -540,6 +540,18 @@ async fn negotiate_connection(
     }
 
 
+    // Jiuyin head unit resets the link ~15s after RECORD on the session that
+    // re-paired after its boot-time identity rotation (2026-12-15/16 logs:
+    // every re-pair session dropped, every verify-fast session was stable).
+    // The pin is already stored above, so restart this session now, before
+    // any picture is shown; the reconnect takes the verify fast path and
+    // stays up. Kotlin treats this marker as a one-time continuation of the
+    // user's manual session, independent of the auto-connect setting.
+    if jiuyin_identity_rotated {
+        emit_auth_log("PAIR: JIUYIN re-pair complete; controlled restart before RECORD to avoid head-unit first-session reset");
+        return Err("JIUYIN_REPAIR_RESTART".into());
+    }
+
     let idc23_initial_aac = idc23_25_07_initial_media(p, &info, session_info.fresh);
     if idc23_initial_aac.is_some() {
         channel.enable_idc23_trace();

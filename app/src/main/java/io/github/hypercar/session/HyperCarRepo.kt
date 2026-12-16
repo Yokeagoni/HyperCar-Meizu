@@ -25,6 +25,7 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import io.github.hypercar.autowake.AutoStart
 import io.github.hypercar.autowake.CarCompanionWake
+import io.github.hypercar.bluetooth.BtProfiles
 import io.github.hypercar.bluetooth.CarProfileGuard
 import io.github.hypercar.bluetooth.ReconnectDiscoverability
 import io.github.hypercar.bluetooth.knownBondedCar
@@ -4032,7 +4033,7 @@ object HyperCarRepo {
         if (userDisconnectRequested) return
         if (!automaticConnectionAllowed) {
             val jiuyinFirstDrop = headUnitProfile.id == HeadUnitProfiles.JIUYIN_M752_ID && hadLink &&
-                !jiuyinFirstDropRetryUsed && reason.contains("屏幕流写失败")
+                !jiuyinFirstDropRetryUsed && (reason.contains("屏幕流写失败") || reason.contains("事件通道关闭") || reason.contains("JIUYIN_REPAIR_RESTART"))
             if (!jiuyinFirstDrop) return
             jiuyinFirstDropRetryUsed = true
             val ctx = appContext() ?: return
@@ -6546,6 +6547,7 @@ object HyperCarRepo {
             var awaitingWifi: CarPlayEndpoint? = null
             val waitingSince = SystemClock.elapsedRealtime()
             var progressAt = waitingSince + ENDPOINT_PROGRESS_MILLIS
+            var jiuyinWaitNudged = false
             var partialKey: String? = null
             var advertisedSsid: String? = null
             var selectedInvite: CtrlInvitation<Network>? = null
@@ -6725,6 +6727,26 @@ object HyperCarRepo {
                                 log("SESSION: 已入车机 Wi-Fi，ctrl 未收到 TCP；本轮使用备用蓝牙标识，可填写本机真实蓝牙 MAC 后重试")
                             } else if (!showIdentityHint && previousLink == identityHint) {
                                 push(link = LinkState.Negotiating("等待车机开启 CarPlay"))
+                            }
+                            // Jiuyin: after the first-drop disconnect the head unit can
+                            // keep a stale Bluetooth session and never send a fresh
+                            // invite/iAP2 (2026-12-16 attempt#2 waited 59s; manually
+                            // disconnecting car Bluetooth recovered it). Once per
+                            // attempt, drop the target's HFP/A2DP profiles to force
+                            // the head unit to re-initiate, and re-arm discovery.
+                            if (headUnitProfile.id == HeadUnitProfiles.JIUYIN_M752_ID && wifiBound &&
+                                waited >= 20 && sessionsThisRound == 0 && !jiuyinWaitNudged) {
+                                jiuyinWaitNudged = true
+                                val targetMac = SettingsStore.targetCarMac
+                                val dropped = targetMac?.let { mac ->
+                                    runCatching {
+                                        val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE)
+                                            as? android.bluetooth.BluetoothManager)?.adapter
+                                        adapter?.getRemoteDevice(mac)?.let { BtProfiles.disconnect(context, it) }
+                                    }.getOrNull()
+                                }
+                                log("JIUYIN-WAIT: 等待邀请 ${waited}s 无 iAP2 会话，断开车机蓝牙配置文件促使重连 dropped=$dropped")
+                                scope.launch { nudgeInvitationDiscovery(context, "九音等待邀请超时", expectedAttempt = diagnosticId) }
                             }
                             if (wifiBound) {
                                 val step = KnownWifiWaitCopy.boundNegotiatingStep(
