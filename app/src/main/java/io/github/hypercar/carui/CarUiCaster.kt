@@ -642,9 +642,16 @@ object CarUiCaster {
                 }
                 lastFrames = frames
                 if (ticks % 6 == 0) {
+                    // PowerManager.userActivity is a hidden API (not in the
+                    // SDK stub, compile error 2026-12-16); call via reflection.
                     runCatching {
-                        (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
-                            ?.userActivity(SystemClock.uptimeMillis(), PowerManager.USER_ACTIVITY_EVENT_OTHER, 0)
+                        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        pm?.javaClass?.getMethod(
+                            "userActivity",
+                            Long::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                        )?.invoke(pm, SystemClock.uptimeMillis(), 0, 0)
                     }
                 }
             }
