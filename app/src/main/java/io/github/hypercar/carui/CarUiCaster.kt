@@ -530,6 +530,13 @@ object CarUiCaster {
             }
             return "已经在跑（display=$displayId，已重新上报 ${width}x$height）"
         }
+        // 2026-12-16 20:10+: after a long head-unit power-off, the phone had
+        // been idle long enough that the virtual display stayed OFF and the
+        // encoder got zero frames despite the screen wake lock acquired
+        // after display creation. Wake the device via Shizuku BEFORE creating
+        // the display, and keep nudging user activity while running.
+        runCatching { ShizukuTools.exec("input keyevent 224", 3000) }
+        HyperCarRepo.log("CARUI: 已发送 WAKEUP 唤醒（建屏前）")
         var lastError: Exception? = null
         var encoder = ""
         var realtimeGuaranteed = false
@@ -606,7 +613,7 @@ object CarUiCaster {
             @Suppress("DEPRECATION")
             screenLock = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
                 ?.newWakeLock(
-                    PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
                     "hypercar:carui-screen",
                 )
                 ?.apply {
@@ -617,6 +624,31 @@ object CarUiCaster {
 
         videoEncoding = VideoEncodingSelection(requested, plan, c.encoderMode, configuredFps, realtimeGuaranteed)
         running = true
+        scope.launch {
+            var lastFrames = -1L
+            var ticks = 0
+            while (running) {
+                kotlinx.coroutines.delay(10_000)
+                if (!running) break
+                ticks++
+                // Self-heal: display group stopped (OFF) yields zero encoded
+                // frames while the session looks healthy. Wake the device;
+                // composition resumes without restarting the app/session.
+                val frames = caster?.encodedFrameCount ?: -1L
+                if (frames >= 0 && frames == lastFrames) {
+                    HyperCarRepo.log("CARUI: 10 秒无编码帧 frames=$frames，发送 WAKEUP 自愈")
+                    runCatching { ShizukuTools.exec("input keyevent 224", 3000) }
+                    runCatching { caster?.requestSyncFrame() }
+                }
+                lastFrames = frames
+                if (ticks % 6 == 0) {
+                    runCatching {
+                        (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                            ?.userActivity(SystemClock.uptimeMillis(), PowerManager.USER_ACTIVITY_EVENT_OTHER, 0)
+                    }
+                }
+            }
+        }
         if (!keepAudio) CarAudioCapture.start(context, independentAudioSink)
         // 引擎刚起时 nativeSetVideoSize 可能落在 ENGINE 句柄安装之前；延迟补报一次
         scope.launch {
