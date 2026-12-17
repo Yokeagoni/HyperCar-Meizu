@@ -627,6 +627,8 @@ object CarUiCaster {
         scope.launch {
             var lastFrames = -1L
             var ticks = 0
+            var zeroTicks = 0
+            var rebound = false
             while (running) {
                 kotlinx.coroutines.delay(10_000)
                 if (!running) break
@@ -636,9 +638,21 @@ object CarUiCaster {
                 // composition resumes without restarting the app/session.
                 val frames = caster?.encodedFrameCount ?: -1L
                 if (frames >= 0 && frames == lastFrames) {
-                    HyperCarRepo.log("CARUI: 10 秒无编码帧 frames=$frames，发送 WAKEUP 自愈")
-                    runCatching { ShizukuTools.exec("input keyevent 224", 3000) }
+                    val r = runCatching {
+                        ShizukuTools.exec("input keyevent 224; svc power stayon true", 3000)
+                    }.getOrNull()
+                    HyperCarRepo.log(
+                        "CARUI: 10 秒无编码帧 frames=$frames，WAKEUP+stayon 自愈 execCode=${r?.code}"
+                    )
                     runCatching { caster?.requestSyncFrame() }
+                    zeroTicks++
+                    if (zeroTicks >= 2 && !rebound) {
+                        rebound = true
+                        val rb = runCatching { SpikeShell.forceReconnect(context) }.getOrNull()
+                        HyperCarRepo.log("CARUI: 零帧持续，自动重绑 Shizuku 用户服务 result=$rb")
+                    }
+                } else {
+                    zeroTicks = 0
                 }
                 lastFrames = frames
                 if (ticks % 6 == 0) {

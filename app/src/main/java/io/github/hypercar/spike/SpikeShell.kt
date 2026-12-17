@@ -282,6 +282,18 @@ object SpikeShell {
         }
     }
 
+    /** Force unbind+rebind of the user service (overnight stale-process recovery). */
+    suspend fun forceReconnect(context: Context): String = bindMutex.withLock {
+        disconnect()
+        isBinding = true
+        try {
+            connectUnlocked(context)
+        } finally {
+            if (!isConnected()) disconnect()
+            isBinding = false
+        }
+    }
+
     private suspend fun confirmHost(bound: ISpikeShell, timeoutMs: Long): Boolean {
         val binder = bound.asBinder()
         val probe = synchronized(hostProbeLock) {
