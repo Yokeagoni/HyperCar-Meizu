@@ -637,7 +637,14 @@ object CarUiCaster {
                 // frames while the session looks healthy. Wake the device;
                 // composition resumes without restarting the app/session.
                 val frames = caster?.encodedFrameCount ?: -1L
-                if (frames >= 0 && frames == lastFrames) {
+                // Static UI legitimately produces no new encoded frames;
+                // only heal when the virtual display is actually OFF.
+                val displayOff = runCatching {
+                    val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                    val st = dm?.getDisplay(displayId)?.state
+                    st == android.view.Display.STATE_OFF || st == android.view.Display.STATE_DOZE
+                }.getOrDefault(false)
+                if (frames >= 0 && frames == lastFrames && displayOff) {
                     val r = runCatching {
                         ShizukuTools.exec("input keyevent 224; svc power stayon true", 3000)
                     }.getOrNull()
